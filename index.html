@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1b1033">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QYZ4U">
+
 <title>QYZ4U ♥ – couples quiz</title>
 <style>
 :root{--bg1:#1b1033;--bg2:#3b1a5a;--card:#ffffff14;--line:#ffffff26;--txt:#f6f1ff;--mut:#b9aedb;--pink:#ff5fa2;--blue:#5fb4ff;--ok:#3ddc97;--bad:#ff6b6b}
@@ -108,5 +115,12 @@ canvas.pzp.drag{cursor:grabbing;box-shadow:0 6px 18px #000a}
 <script src="bank2.js?v=3"></script>
 <script src="i18n.js?v=3"></script>
 <script src="app.js?v=3"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  });
+}
+</script>
 </body>
 </html>
