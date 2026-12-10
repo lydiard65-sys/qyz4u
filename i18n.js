@@ -31,7 +31,7 @@ en:{ name:'English', dir:'ltr', s:{
   outOf:'{s} out of {t}', sbOutOf:'out of {t} · ', rounds_one:'{n} round', rounds_other:'{n} rounds',
   roundRow:"Round {i}: {to} on {by}'s quiz", winning:'{who} is winning by {d} 🏆', allSquare:'All square 🤝', noRounds:'No rounds yet – make the first quiz!',
   tagPlayful:'😜 playful', tagRomantic:'💕 romantic', mixPlayful:'😜 Playful', mixBalanced:'⚖️ Half & half', mixRomantic:'💕 Romantic',
-  newQuiz:'New quiz', createSub:'From {me} to {other} · {nq} questions · 3 or 4 options each', quizTitle:'Quiz title', titleDefault:'How well do you know {me}? #{n}',
+  newQuiz:'New quiz', createSub:'From {me} to {other} · {nq} · 3 or 4 options each', quizTitle:'Quiz title', titleDefault:'How well do you know {me}? #{n}',
   autoGen:'Auto-generate', genBtn:'Generate 10 questions', regenBtn:'Regenerate – fresh 10',
   leftFresh:'{left} of {total} bank questions still fresh (never used by either of you)',
   aboutYou:'Questions are about <b>you</b>. Tap ✓ on <b>your own true answer</b> for each. Edit anything you like.',
