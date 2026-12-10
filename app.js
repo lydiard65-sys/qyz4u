@@ -120,12 +120,27 @@ function bindStory(){ $app.querySelectorAll('[data-story]').forEach(b=>b.onclick
 /* ---------------- views ---------------- */
 let VIEW = {}, V = {};
 const go = h => { if(location.hash===h) route(); else location.hash = h; };
-function head(){ return `<div class="top"><h1>QYZ4U ♥</h1><span class="sync" id="sync"></span></div>`; }
+const LOGO = `<svg class="logo" viewBox="0 0 120 120" role="img" aria-label="QYZ4U logo, a heart pierced by a cupid arrow">
+  <defs>
+    <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8fbe"/>
+      <stop offset="1" stop-color="#ff4f98"/>
+    </linearGradient>
+  </defs>
+  <circle cx="60" cy="62" r="52" fill="#ffffff14" stroke="#ffd0e4" stroke-opacity=".55" stroke-width="2"/>
+  <path d="M60 96 C28 74 22 52 36 40 C46 32 56 38 60 48 C64 38 74 32 84 40 C98 52 92 74 60 96 Z" fill="url(#lg)"/>
+  <path d="M22 86 L92 30" stroke="#ffe7a8" stroke-width="4" stroke-linecap="round"/>
+  <path d="M92 30 L78 28 L86 40 Z" fill="#ffe7a8"/>
+  <path d="M22 86 L30 78 M22 86 L32 90" stroke="#ffd6ea" stroke-width="3" stroke-linecap="round"/>
+  <path d="M18 70 C14 62 20 56 26 60 C28 54 36 56 34 64 C32 70 24 74 18 70 Z" fill="#ffd0e6" opacity=".9"/>
+  <path d="M96 78 C92 70 98 64 104 68 C106 62 114 64 112 72 C110 78 102 82 96 78 Z" fill="#ffd0e6" opacity=".85"/>
+</svg>`;
+function head(){ return `<div class="top"><div class="brand">${LOGO}<h1>QYZ4U ♥</h1></div><span class="sync" id="sync"></span></div>`; }
 
 function pairView(){
   VIEW = {};
   const g = (P||{});
-  $app.innerHTML = `<div class="center" style="font-size:64px;margin:18px 0 0">💞</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">The couples quiz. Take turns making 10-question quizzes about yourselves and see who knows who best.<br>No links, no logins – just your two names.</p>
+  $app.innerHTML = `<div class="center logo-hero">${LOGO}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">The couples quiz. Take turns making 10-question quizzes about yourselves and see who knows who best.<br>No links, no logins – just your two names.</p>
   <div class="card"><label style="margin-top:0">Your name</label><input id="me" value="${esc(g.me||'')}" placeholder="e.g. Jacob" maxlength="24" autocomplete="off">
   <label>Your partner's name</label><input id="other" value="${esc(g.other||'')}" placeholder="e.g. Pami" maxlength="24" autocomplete="off">
   <div class="flag" id="perr"></div>
@@ -337,6 +352,10 @@ async function storyImage(o){
   [[140,260,70,'#ff5fa255'],[930,380,110,'#5fb4ff44'],[880,1640,90,'#ffffff33'],[170,1560,120,'#ff5fa244'],[560,1800,60,'#ffffff22']].forEach(h=>heart(x,...h));
   x.textAlign='center'; x.fillStyle='#fff';
   x.font=`800 64px ${F}`; x.fillText('QYZ4U', 500, 250); heart(x, 690, 228, 44, '#ff5fa2');
+  x.save(); x.strokeStyle='#ffe7a8'; x.fillStyle='#ffe7a8'; x.lineWidth=6; x.lineCap='round';
+  x.beginPath(); x.moveTo(646,268); x.lineTo(742,188); x.stroke();
+  x.beginPath(); x.moveTo(742,188); x.lineTo(716,192); x.lineTo(736,214); x.closePath(); x.fill();
+  x.restore();
   x.fillStyle='#ffffff24'; x.beginPath(); if(x.roundRect) x.roundRect(90,380,900,1180,60); else x.rect(90,380,900,1180); x.fill(); x.strokeStyle='#ffffff40'; x.lineWidth=3; x.stroke();
   x.fillStyle='#d9cdf7'; x.font=`600 44px ${F}`; x.fillText(o.kind==='score' ? `${o.to} took ${o.by}'s quiz` : `${o.by} made a quiz for ${o.to}`, 540, 500);
   x.fillStyle='#fff'; x.font=`800 76px ${F}`; let y = 640;
