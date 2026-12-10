@@ -3,15 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="QYZ4U is a private quiz for two adults. No account, just your two names. Four games, a 24-piece photo puzzle, and private pictures that are for viewing only.">
 <meta name="theme-color" content="#1b1033">
 <link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="QYZ4U">
 
-<title>QYZ4U ♥ – couples quiz</title>
+<title>QYZ4U ♥ – a quiz for two</title>
 <style>
 :root{--bg1:#1b1033;--bg2:#3b1a5a;--card:#ffffff14;--line:#ffffff26;--txt:#f6f1ff;--mut:#b9aedb;--pink:#ff5fa2;--blue:#5fb4ff;--ok:#3ddc97;--bad:#ff6b6b}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -91,6 +93,36 @@ body:before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.18;ba
 #lang{width:auto;font:inherit;font-size:14px;color:var(--txt);background:#00000050;border:1px solid var(--line);border-radius:12px;padding:6px 10px;min-height:36px;cursor:pointer}
 #lang option{color:#000;background:#fff}
 #foot{max-width:480px;margin:18px auto 0;text-align:center}
+.footnav{display:flex;flex-wrap:wrap;gap:6px 14px;justify-content:center;align-items:center}
+.footnav a{color:var(--mut);font-size:13px;font-weight:600;text-decoration:none;min-height:34px;display:inline-flex;align-items:center}
+#foot button.small{width:auto}
+a.btn{display:flex;align-items:center;justify-content:center}
+.backrow{margin:0 0 6px}
+.backlink{color:var(--mut);font-weight:600;text-decoration:none;font-size:14px}
+.kicker{font-size:12px;letter-spacing:.8px;text-transform:uppercase;color:var(--pink);font-weight:700;margin:0}
+.hero-lead{font-size:17px}
+.step,.feature{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.step:first-child,.feature:first-child{border-top:0;padding-top:0}
+.step .num{flex:0 0 28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#ffffff18;border:1px solid var(--line);font-weight:800}
+.step b,.feature b{display:block}
+.step .ds,.feature .ds{display:block;color:var(--mut);font-weight:400;line-height:1.35}
+.step .ds{font-size:14px}
+.feature .ti{font-size:26px;width:36px;text-align:center;line-height:1.2}
+.feature .ds{font-size:13px}
+label.check{display:flex;gap:10px;align-items:flex-start;text-align:start;font-size:14px;margin:12px 0 4px;text-transform:none;letter-spacing:0;color:var(--txt)}
+.check input{width:22px;height:22px;flex:0 0 22px;min-height:0;padding:0;margin:2px 0 0;accent-color:var(--pink)}
+.plan{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0 0 12px}
+.plan.proposed{border-style:dashed}
+.plan .price{font-size:34px;font-weight:800;line-height:1.1;margin:6px 0 0}
+.plan ul{margin:8px 0 12px;padding-inline-start:1.15em}
+.plan li{margin:4px 0}
+.pill{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;padding:3px 8px;border-radius:20px;background:#3ddc9733;color:var(--ok);border:1px solid #3ddc9788}
+.pill.wait{background:#ffb84d22;color:#ffd9a0;border-color:#ffb84d}
+.banner{margin:0 0 14px}
+.legal{overflow-wrap:anywhere}
+.legal h2{font-size:16px;margin:18px 0 6px}
+.legal p{margin:0 0 10px;font-size:15px}
+.quote{margin:8px 0 14px;border-inline-start:3px solid var(--pink);padding:8px 12px;background:#00000030;border-radius:0 12px 12px 0;color:var(--txt);font-size:14px}
 .priv{display:block;max-width:100%;height:auto;margin:10px auto 0;border-radius:14px;pointer-events:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .sheet p{margin:0 0 14px}
 .tile{display:flex;align-items:center;gap:14px;text-align:start;margin:0 0 10px;padding:14px 16px;background:#ffffff14;border:1px solid var(--line);position:relative}
@@ -109,12 +141,12 @@ canvas.pzp.drag{cursor:grabbing;box-shadow:0 6px 18px #000a}
 <body>
 <div id="langbar"><label for="lang" title="Language" aria-hidden="true">🌐</label><select id="lang" aria-label="Language" data-i18n-aria="langLabel"></select></div>
 <div id="app"><p class="sub" data-i18n="loading">Loading…</p></div>
-<div id="foot"><button class="sec small" id="infobtn" data-i18n="infoBtn">ℹ️ Information</button></div>
-<script src="nostr.js?v=3"></script>
-<script src="bank.js?v=3"></script>
-<script src="bank2.js?v=3"></script>
-<script src="i18n.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<div id="foot"><nav class="footnav" data-i18n-aria="footNav" aria-label="Privacy, terms, and plans"><a href="#/plans" data-i18n="navPlans">Plans</a><a href="#/privacy" data-i18n="navPrivacy">Privacy</a><a href="#/terms" data-i18n="navTerms">Terms</a><button class="sec small" id="infobtn" data-i18n="infoBtn">ℹ️ Information</button></nav></div>
+<script src="nostr.js?v=4"></script>
+<script src="bank.js?v=4"></script>
+<script src="bank2.js?v=4"></script>
+<script src="i18n.js?v=4"></script>
+<script src="app.js?v=4"></script>
 <script>
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", function () {

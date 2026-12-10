@@ -163,13 +163,13 @@ document.addEventListener('click', e => { if(e.target.closest && e.target.closes
 function pairView(){
   VIEW = {};
   const g = Object.assign({}, P||{}, PD||{});
-  $app.innerHTML = `<div class="center logo-hero">${LOGO()}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">${esc(t('intro1'))}<br>${esc(t('intro2'))}</p>
+  $app.innerHTML = `<div id="screen-pair"><p class="backrow"><a class="backlink" href="#/">← ${esc(t('back'))}</a></p><div class="center logo-hero">${LOGO()}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">${esc(t('intro1'))}<br>${esc(t('intro2'))}</p>
   <div class="card"><label style="margin-top:0">${esc(t('yourName'))}</label><input id="me" value="${esc(g.me||'')}" placeholder="${esc(t('phMe'))}" maxlength="24" autocomplete="off">
   <label>${esc(t('partnerName'))}</label><input id="other" value="${esc(g.other||'')}" placeholder="${esc(t('phOther'))}" maxlength="24" autocomplete="off">
   <div class="flag" id="perr"></div>
   <div style="margin-top:14px"><button id="pair">${esc(t('pairBtn'))}</button></div></div>
   <p class="sub" style="font-size:13px">${esc(t('pairHelp'))}</p>
-  <p class="fine">${esc(t('pairWarn'))}</p>`;
+  <p class="fine">${esc(t('pairWarn'))}</p></div>`;
   $('pair').onclick = async () => {
     const me = nice($('me').value), other = nice($('other').value);
     if(!me || !other) return $('perr').textContent = t('errBoth');
@@ -202,7 +202,7 @@ function menu(){
                  ['puz','🧩',t('secPuz'),t('menuPuzDesc'),pz], ['fun','😂',t('secFun'),t('menuFunDesc'),pend('fun')]];
   $app.innerHTML = `${head()}
   <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div>`}</div>
-  <h2>${esc(t('menuTitle'))}</h2>
+  <h2 id="screen-menu">${esc(t('menuTitle'))}</h2>
   ${tiles.map(([k,ic,nm,ds,n])=>`<button class="tile" data-sec="${k}" id="tile-${k}"><span class="ti">${ic}</span><span class="tx"><b>${esc(nm)}</b><small>${esc(ds)}</small></span>${n?`<span class="badge">${esc(t('pendingBadge',{n}))}</span>`:''}</button>`).join('')}
   <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
   status();
@@ -474,7 +474,11 @@ async function startPuzzle(id){
 }
 function renderPuz(){
   const z = PZ; if(!z) return;
-  const avail = Math.min($app.clientWidth||360, z.cols===6?480:300), cell = Math.floor(avail/z.cols);
+  const width = Math.min($app.clientWidth||360, z.cols===6?480:360);
+  const budget = Math.max(300, (window.innerHeight||700) - 210);
+  let cell = Math.floor(width / z.cols);
+  const fits = c => { const per = Math.max(1, Math.floor((width+4)/(c+4))), rows = Math.ceil(24/per); return z.rows*c + rows*c + (rows-1)*4 + 28; };
+  while(cell>40 && fits(cell)>budget) cell--;
   $app.innerHTML = `${head('puz')}<div id="pzwrap"><div class="flag center" id="pzstat"></div>
     <div id="pzboard" class="pzboard" style="width:${cell*z.cols}px;grid-template-columns:repeat(${z.cols},${cell}px)">${[...Array(24).keys()].map(s=>`<div class="pzslot" data-s="${s}" style="width:${cell}px;height:${cell}px"></div>`).join('')}</div>
     <div id="pztray" class="pztray"></div><div id="pzmsg" class="msg ok" style="display:none"></div></div>
@@ -586,6 +590,8 @@ function drawPriv(){
   c.getContext('2d').drawImage(IMG.bmp, 0, 0);
   ['contextmenu','dragstart','selectstart'].forEach(ev=>c.addEventListener(ev, e=>e.preventDefault()));
   box.firstChild.appendChild(c);
+  const note = document.createElement('p'); note.className = 'fine'; note.dataset.disclaimer = '1'; note.textContent = t('infoDisclaimer');
+  box.firstChild.appendChild(note);
 }
 async function privImage(id){
   const box = $('privbox'); if(!box) return;
@@ -635,9 +641,11 @@ function showInfo(){
   const m = document.createElement('div'); m.className = 'modal'; m.id = 'infosheet';
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h2>${esc(t('infoTitle'))}</h2><p class="sub">${esc(t('infoAbout'))}</p>
     <h2 style="font-size:16px">🔒 ${esc(t('infoPrivTitle'))}</h2><p class="sub" id="disclaimer">${esc(t('infoDisclaimer'))}</p>
+    <p class="fine"><a href="#/plans">${esc(t('navPlans'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a> · <a href="#/terms">${esc(t('navTerms'))}</a></p>
     <button class="sec" id="infoclose">${esc(t('close'))}</button></div>`;
   document.body.appendChild(m);
   m.querySelector('#infoclose').onclick = () => m.remove();
+  m.querySelectorAll('a').forEach(a => a.addEventListener('click', () => m.remove()));
   m.onclick = e => { if(e.target===m) m.remove(); };
 }
 window.addEventListener('qyz-lang', () => {
@@ -714,14 +722,127 @@ function fallbackSheet(blob, name, text, url){
   };
 }
 
+/* ---------------- public product pages (start, plans, privacy, terms) ---------------- */
+let ageMem = false;
+function adultOk(){ if(ageMem) return true; try{ return localStorage.getItem('qyz4u.adult')==='1'; }catch{ return false; } }
+function setAdult(on){ ageMem = !!on; try{ localStorage.setItem('qyz4u.adult', on?'1':'0'); }catch{} }
+function publicBar(){
+  return `<p class="backrow"><a class="backlink" href="#/">← ${esc(t('back'))}</a></p><div class="top"><div class="brand">${LOGO()}<h1>QYZ4U ♥</h1></div></div>`;
+}
+function startView(){
+  VIEW = {};
+  const paired = !!(P && P.me && P.other), ok = adultOk();
+  const steps = [['step1t','step1d'],['step2t','step2d'],['step3t','step3d']];
+  const features = [['main','💞',t('secMain'),t('menuMainDesc')],['btc','🎭','Behind the Curtain',t('menuBtcDesc')],['puz','🧩',t('secPuz'),t('menuPuzDesc')],['fun','😂',t('secFun'),t('menuFunDesc')]];
+  $app.innerHTML = `<div id="screen-start">
+    <div class="center logo-hero">${LOGO()}</div>
+    <p class="kicker center">${esc(t('startKicker'))}</p>
+    <h1 class="center" id="start-title">QYZ4U ♥</h1>
+    <p class="sub center hero-lead">${esc(t('startLead'))}</p>
+    ${paired ? '' : `<label class="check"><input type="checkbox" id="ageok" ${ok?'checked':''}> <span>${esc(t('startAgree'))}</span></label>
+      <p class="fine"><a href="#/terms">${esc(t('navTerms'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a></p>`}
+    <div class="stack">
+      <button id="startgo" ${!paired && !ok ? 'disabled' : ''}>${esc(paired ? t('continueGames') : t('startCta'))}</button>
+      <a class="btn sec" href="#/plans">${esc(t('startPlans'))}</a>
+    </div>
+    <p class="fine center">${esc(t('startFreeNote'))}</p>
+    <h2>${esc(t('startHow'))}</h2>
+    <div class="card">${steps.map((s,i)=>`<div class="step"><span class="num">${i+1}</span><span><b>${esc(t(s[0]))}</b><span class="ds">${esc(t(s[1]))}</span></span></div>`).join('')}</div>
+    <p class="fine">${esc(t('pairWarn'))}</p>
+    <h2>${esc(t('startInside'))}</h2>
+    <div class="card">${features.map(([k,ic,nm,ds])=>`<div class="feature" data-feature="${k}"><span class="ti" aria-hidden="true">${ic}</span><span><b>${esc(nm)}</b><span class="ds">${esc(ds)}</span></span></div>`).join('')}</div>
+    <div class="card">
+      <h2>${esc(t('startPrivTitle'))}</h2>
+      <p class="sub" style="margin:0">${esc(t('startPriv'))}</p>
+      <blockquote class="quote" data-disclaimer="1">${esc(t('infoDisclaimer'))}</blockquote>
+    </div>
+    <p class="fine">${esc(t('startAge'))}</p>
+    <p class="fine">${esc(t('startInstall'))}</p>
+  </div>`;
+  $('startgo').onclick = () => {
+    if(!paired && !($('ageok') && $('ageok').checked)) return;
+    if(!paired) setAdult(true);
+    go(paired ? '#/' : '#/pair');
+  };
+  if($('ageok')) $('ageok').onchange = () => { setAdult($('ageok').checked); $('startgo').disabled = !$('ageok').checked; };
+}
+function renderBlocks(blocks){
+  return blocks.map(b => b[0]==='h' ? `<h2>${esc(t(b[1]))}</h2>` : b[0]==='q' ? `<blockquote class="quote" data-disclaimer="1">${esc(t(b[1]))}</blockquote>` : `<p>${esc(t(b[1]))}</p>`).join('');
+}
+function legalPage(id, titleKey, blocks){
+  VIEW = {};
+  $app.innerHTML = `<div id="screen-${id}">${publicBar()}<h1>${esc(t(titleKey))}</h1><p class="fine" id="legal-date">${esc(t('legalUpdated'))}</p><div class="legal">${renderBlocks(blocks)}</div></div>`;
+}
+const PRIVACY = [
+  ['p','privacyIntro'],
+  ['h','privacyNamesH'],['p','privacyNames'],
+  ['h','privacySyncH'],['p','privacySync'],
+  ['h','privacyPicH'],['p','privacyPic'],['q','infoDisclaimer'],['p','privacyPic2'],
+  ['h','privacyShareH'],['p','privacyShare'],
+  ['h','privacyPayH'],['p','privacyPay'],
+  ['h','privacyNotH'],['p','privacyNot'],
+  ['h','privacyKidsH'],['p','privacyKids'],
+  ['h','privacyChangeH'],['p','privacyChange'],
+  ['h','privacyContactH'],['p','privacyContact']
+];
+const TERMS = [
+  ['p','termsIntro'],
+  ['h','termsWhoH'],['p','termsWho'],
+  ['h','termsPlayH'],['p','termsPlay'],
+  ['h','termsContentH'],['p','termsContent'],
+  ['h','termsPicH'],['p','termsPic'],['q','infoDisclaimer'],['p','termsPic2'],
+  ['h','termsAdviceH'],['p','termsAdvice'],
+  ['h','termsPriceH'],['p','termsPrice'],
+  ['h','termsAsIsH'],['p','termsAsIs'],
+  ['h','termsStopH'],['p','termsStop'],
+  ['h','termsChangeH'],['p','termsChange']
+];
+function plansPage(){
+  VIEW = {};
+  const paired = !!(P && P.me && P.other);
+  const lis = keys => keys.map(k=>`<li>${esc(t(k))}</li>`).join('');
+  $app.innerHTML = `<div id="screen-plans">${publicBar()}
+    <h1 id="plans-title">${esc(t('plansTitle'))}</h1>
+    <p class="sub">${esc(t('plansLead'))}</p>
+    <div class="notice banner" id="plans-banner">${esc(t('plansBanner'))}</div>
+    <section class="plan" id="plan-free">
+      <span class="pill">${esc(t('planNowBadge'))}</span>
+      <h2>${esc(t('planNowName'))}</h2>
+      <div class="price" id="plan-free-price">${esc(t('planNowPrice'))}</div>
+      <p class="sub">${esc(t('planNowUnit'))}</p>
+      <ul>${lis(['planNow1','planNow2','planNow3','planNow4','planNow5','planNow6'])}</ul>
+      <button id="planstart">${esc(paired ? t('planNowCtaMenu') : t('planNowCta'))}</button>
+    </section>
+    <section class="plan proposed" id="plan-pass">
+      <span class="pill wait">${esc(t('planProBadge'))}</span>
+      <h2>${esc(t('planProName'))}</h2>
+      <div class="price" id="plan-pass-price">${esc(t('planProPrice'))}</div>
+      <p class="sub">${esc(t('planProUnit'))}</p>
+      <ul>${lis(['planPro1','planPro2','planPro3'])}</ul>
+      <button class="sec" id="planpay" disabled aria-describedby="plan-note">${esc(t('planProCta'))}</button>
+      <p class="fine" id="plan-note">${esc(t('planProWhy'))}</p>
+    </section>
+    <p class="fine" id="plan-foot">${esc(t('planFoot'))}</p></div>`;
+  $('planstart').onclick = () => { if(paired) return go('#/'); go(adultOk() ? '#/pair' : '#/'); };
+}
+
 /* ---------------- router ---------------- */
 async function route(soft){
   const h = location.hash.replace(/^#/,'') || '/';
-  if(!soft) window.scrollTo(0,0);
+  if(!soft){ window.scrollTo(0,0); const info=document.getElementById('infosheet'); if(info) info.remove(); }
   if(IMG && h!=='/round/'+IMG.id) clearImage();
   if(PZ && h!=='/puz/play/'+PZ.id) clearPuzzle();       // leaving the results screen removes the private image from memory and DOM
-  if(!P || !P.me || !P.other) return pairView();
+  if(h==='/privacy') return legalPage('privacy','privacyTitle',PRIVACY);
+  if(h==='/terms') return legalPage('terms','termsTitle',TERMS);
+  if(h==='/plans') return plansPage();
+  const paired = !!(P && P.me && P.other);
+  if(!paired){
+    if(h==='/pair'){ if(!adultOk()){ location.hash = '#/'; return; } return pairView(); }
+    return startView();
+  }
   if(!K){ $app.innerHTML = `<p class="sub">${esc(t('pairing'))}</p>`; await enterPair(); }
+  if(h==='/start') return startView();
+  if(h==='/pair') return menu();
   if(h.startsWith('/play/')) return play(h.slice(6));
   if(h.startsWith('/round/')) return round(h.slice(7));
   if(h.startsWith('/sent/')) return sent(h.slice(6));
