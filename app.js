@@ -17,11 +17,11 @@ const b64 = u8 => { let s=''; u8.forEach(b=>s+=String.fromCharCode(b)); return b
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const nice = s => { s = String(s).trim().replace(/\s+/g,' '); return s===s.toLowerCase() ? s.replace(/(^|\s)(\S)/g,(m,a,b)=>a+b.toUpperCase()) : s; };
 const nn = s => String(s||'').trim().replace(/\s+/g,' ').toLowerCase();
-const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9 ]/g,' ').replace(/\b(the|a|an)\b/g,' ').replace(/\s+/g,' ').trim();
+const norm = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\b(the|a|an)\b/g,' ').replace(/\s+/g,' ').trim();
 const hash = s => { let h=0x811c9dc5; for(let i=0;i<s.length;i++){ h^=s.charCodeAt(i); h=Math.imul(h,0x01000193)>>>0; } return h.toString(36); };
 const shuffle = a => { a=a.slice(); for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
-const outOf = (s,t) => `${s} out of ${t}`;
-const TAGNAME = {f:'😜 playful', r:'💕 romantic'};
+const outOf = (s,tot) => t('outOf',{s,t:tot});
+const TAGNAME = g => t({f:'tagPlayful',r:'tagRomantic',s:'tagSpicy',j:'tagSilly'}[g]||'tagPlayful');
 const now = () => Math.floor(Date.now()/1000);
 function toast(msg){ const t=document.createElement('div'); t.className='toast'; t.textContent=msg; document.body.appendChild(t); setTimeout(()=>t.remove(),2000); }
 const $ = id => document.getElementById(id);
@@ -82,6 +82,10 @@ async function ingest(ev){
   if(!dt || !dt.startsWith('qm:') || ev.pubkey!==K.pk || ev.kind!==KIND) return;
   const cur = C.ev[dt]; if(cur && cur.created_at >= ev.created_at) return;
   if(!NostrLite.verifyEvent(ev)) return;
+  if(dt.startsWith('qm:i:') && isImgEv(ev)){      // encrypted private image: keep the ciphertext only, never decrypt until a perfect score
+    if(seenImg().has(dt.slice(5))) return;           // already viewed on this device: do not take it back from a relay
+    C.ev[dt] = ev; R[dt] = {img:true}; saveC(); changed(); return;
+  }
   let data; try{ data = await decJSON(ev.content); }catch{ return; }
   C.ev[dt] = ev; R[dt] = data; saveC(); changed();
 }
@@ -90,37 +94,54 @@ async function publish(dt, data){
   const ev = NostrLite.finalizeEvent({kind:KIND, created_at, tags:[['d',dt]], content: await encJSON(data)}, K.sk);
   C.ev[dt] = ev; R[dt] = data; saveC(); Sync.send(ev); changed(); return ev;
 }
+/* private image: its own event 'qm:i:<quizId>' (tag ['x','1']); content = base64(iv + AES-GCM(jpeg bytes)) under a per-quiz key derived from the pair key */
+async function imgKey(id){ const d = await crypto.subtle.digest('SHA-256', new Uint8Array([...K.raw, ...enc.encode('image:'+id)]));
+  return crypto.subtle.importKey('raw', d, 'AES-GCM', false, ['encrypt','decrypt']); }
+async function publishImg(id, bytes){
+  const dt = 'qm:i:'+id, iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, await imgKey(id), bytes));
+  const out = new Uint8Array(12+ct.length); out.set(iv); out.set(ct,12);
+  const ev = NostrLite.finalizeEvent({kind:KIND, created_at: Math.max(now(), ((C.ev[dt]||{}).created_at||0)+1), tags:[['d',dt],['x','1']], content:b64(out)}, K.sk);
+  C.ev[dt] = ev; R[dt] = {img:true}; saveC(); Sync.send(ev); return ev;
+}
 let chT = null;
 function changed(){ clearTimeout(chT); chT = setTimeout(async()=>{ await computeScores(); if(VIEW.passive) route(true); else if(VIEW.onSync) VIEW.onSync(); status(); }, 120); }
 function status(){ const el = $('sync'); if(!el) return; const n = Sync.count();
-  el.innerHTML = `<span class="dot ${n?'on':''}"></span>${n?`Synced · ${n} of ${RELAYS.length} servers`:'Connecting… (works offline, syncs when back)'}`; }
+  el.innerHTML = `<span class="dot ${n?'on':''}"></span>${esc(n?t('synced',{n,total:RELAYS.length}):t('connecting'))}`; }
 
 /* ---------------- derived state ---------------- */
 const nameOf = slot => { const h = R['qm:h:'+slot]; if(h && h.name) return h.name; return slot===K.mySlot ? P.me : P.other; };
 const ME = () => nameOf(K.mySlot), OT = () => nameOf(K.mySlot==='a'?'b':'a'), otherSlot = () => K.mySlot==='a'?'b':'a';
-const quizzes = () => Object.entries(R).filter(([d])=>d.startsWith('qm:q:')).map(([,v])=>v).sort((x,y)=>x.at-y.at);
+/* Sections: main quiz, Behind the Curtain (btc), funny round (fun). Each has its own question bank, quizzes, scoreboard and no-repeat tracking. Quiz records carry sec ('main' if absent). */
+const SECS = {
+  main:{pre:'b', bank:()=>BANK,               icon:'💞', name:()=>t('secMain')},
+  btc: {pre:'c', bank:()=>window.BTC_BANK,    icon:'🎭', name:()=>'Behind the Curtain'},   // internal section label: never translated
+  fun: {pre:'f', bank:()=>window.FUN_BANK,    icon:'😂', name:()=>t('secFun')}
+};
+const secOf = q => (q && q.sec) || 'main';
+const quizzes = sec => Object.entries(R).filter(([d])=>d.startsWith('qm:q:')).map(([,v])=>v).filter(q=>!sec||secOf(q)===sec).sort((x,y)=>x.at-y.at);
 const playOf = id => R['qm:p:'+id] || null;
-const usedKeys = () => new Set(quizzes().flatMap(q=>q.qs.map(x=>x.key)));
+const usedKeys = sec => new Set(quizzes(sec).flatMap(q=>q.qs.map(x=>x.key)));
 async function computeScores(){
   for(const q of quizzes()){ const p = playOf(q.id); if(!p || !p.fin || SC[q.id]!=null) continue;
     try{ const a = await answersOf(q); SC[q.id] = p.picks.filter((x,i)=>x===a[i]).length; }catch{} }
 }
-const rounds = () => quizzes().filter(q=>SC[q.id]!=null).map(q=>({q, s:SC[q.id], t:q.qs.length, fin:playOf(q.id).fin})).sort((x,y)=>x.fin-y.fin);
-function totals(){ const r = {a:{pts:0,of:0,rounds:0}, b:{pts:0,of:0,rounds:0}};
-  rounds().forEach(x=>{ const t=r[x.q.toSlot]; t.pts+=x.s; t.of+=x.t; t.rounds++; }); return r; }
-function scoreboard(){
-  const T = totals(), me=K.mySlot, ot=otherSlot(), lead = T[me].pts>T[ot].pts?me:T[ot].pts>T[me].pts?ot:null, rs = rounds();
-  const pl = s => `<div class="pl ${s} ${lead===s?'lead':''}"><div class="nm">${esc(nameOf(s))}</div><div class="pt" data-pts="${s===me?'me':'other'}">${T[s].pts}</div><div class="nm">${T[s].of?`out of ${T[s].of} · `:''}${T[s].rounds} round${T[s].rounds===1?'':'s'}</div></div>`;
-  const rows = rs.map((x,i)=>`<div class="hist"><span>Round ${i+1}: ${esc(nameOf(x.q.toSlot))} on ${esc(nameOf(x.q.bySlot))}'s quiz</span><b>${outOf(x.s,x.t)}</b> <button class="small sec" data-story="${x.q.id}" aria-label="Share to Instagram">📸</button></div>`).reverse().join('');
+const rounds = sec => quizzes(sec).filter(q=>SC[q.id]!=null).map(q=>({q, s:SC[q.id], t:q.qs.length, fin:playOf(q.id).fin})).sort((x,y)=>x.fin-y.fin);
+function totals(sec){ const r = {a:{pts:0,of:0,rounds:0}, b:{pts:0,of:0,rounds:0}};
+  rounds(sec).forEach(x=>{ const t=r[x.q.toSlot]; t.pts+=x.s; t.of+=x.t; t.rounds++; }); return r; }
+function scoreboard(sec){
+  const T = totals(sec), me=K.mySlot, ot=otherSlot(), lead = T[me].pts>T[ot].pts?me:T[ot].pts>T[me].pts?ot:null, rs = rounds(sec);
+  const pl = s => `<div class="pl ${s} ${lead===s?'lead':''}"><div class="nm">${esc(nameOf(s))}</div><div class="pt" data-pts="${s===me?'me':'other'}">${T[s].pts}</div><div class="nm">${T[s].of?t('sbOutOf',{t:T[s].of}):''}${t('rounds',{n:T[s].rounds})}</div></div>`;
+  const rows = rs.map((x,i)=>`<div class="hist"><span>${th('roundRow',{i:i+1,to:nameOf(x.q.toSlot),by:nameOf(x.q.bySlot)})}</span><b>${outOf(x.s,x.t)}</b> <button class="small sec" data-story="${x.q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`).reverse().join('');
   return `<div class="card"><div class="score">${pl(me)}${pl(ot)}</div>
-    <div class="center sub" style="margin:6px 0 0" id="leadline">${lead?`${esc(nameOf(lead))} is winning by ${Math.abs(T.a.pts-T.b.pts)} 🏆`:(rs.length?'All square 🤝':'No rounds yet – make the first quiz!')}</div>
+    <div class="center sub" style="margin:6px 0 0" id="leadline">${lead?th('winning',{who:nameOf(lead),d:Math.abs(T.a.pts-T.b.pts)}):(rs.length?esc(t('allSquare')):esc(t('noRounds')))}</div>
     ${rows?`<div style="margin-top:10px" id="hist">${rows}</div>`:''}</div>`; }
 function bindStory(){ $app.querySelectorAll('[data-story]').forEach(b=>b.onclick=()=>storyFor(b.dataset.story)); }
 
 /* ---------------- views ---------------- */
-let VIEW = {}, V = {};
+let VIEW = {}, V = {}, PD = null;
 const go = h => { if(location.hash===h) route(); else location.hash = h; };
-const LOGO = `<svg class="logo" viewBox="0 0 120 120" role="img" aria-label="QYZ4U logo, a heart pierced by a cupid arrow">
+const LOGO = () => `<svg class="logo" viewBox="0 0 120 120" role="img" aria-label="${esc(t('logoAria'))}">
   <defs>
     <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#ff8fbe"/>
@@ -135,125 +156,185 @@ const LOGO = `<svg class="logo" viewBox="0 0 120 120" role="img" aria-label="QYZ
   <path d="M18 70 C14 62 20 56 26 60 C28 54 36 56 34 64 C32 70 24 74 18 70 Z" fill="#ffd0e6" opacity=".9"/>
   <path d="M96 78 C92 70 98 64 104 68 C106 62 114 64 112 72 C110 78 102 82 96 78 Z" fill="#ffd0e6" opacity=".85"/>
 </svg>`;
-function head(){ return `<div class="top"><div class="brand">${LOGO}<h1>QYZ4U ♥</h1></div><span class="sync" id="sync"></span></div>`; }
+const secLabel = sec => sec==='puz' ? `🧩 ${t('secPuz')}` : `${SECS[sec].icon} ${SECS[sec].name()}`;
+function head(sec){ return `<div class="top"><div class="brand">${LOGO()}<h1>QYZ4U ♥</h1></div><span class="sync" id="sync"></span></div>${sec?`<div class="secbar"><button class="small sec" data-menu="1">← ${esc(t('menuBtn'))}</button><span class="chip secchip">${esc(secLabel(sec))}</span></div>`:''}`; }
+document.addEventListener('click', e => { if(e.target.closest && e.target.closest('[data-menu]')) go('#/'); });
 
 function pairView(){
   VIEW = {};
-  const g = (P||{});
-  $app.innerHTML = `<div class="center logo-hero">${LOGO}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">The couples quiz. Take turns making 10-question quizzes about yourselves and see who knows who best.<br>No links, no logins – just your two names.</p>
-  <div class="card"><label style="margin-top:0">Your name</label><input id="me" value="${esc(g.me||'')}" placeholder="e.g. Jacob" maxlength="24" autocomplete="off">
-  <label>Your partner's name</label><input id="other" value="${esc(g.other||'')}" placeholder="e.g. Pami" maxlength="24" autocomplete="off">
+  const g = Object.assign({}, P||{}, PD||{});
+  $app.innerHTML = `<div class="center logo-hero">${LOGO()}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">${esc(t('intro1'))}<br>${esc(t('intro2'))}</p>
+  <div class="card"><label style="margin-top:0">${esc(t('yourName'))}</label><input id="me" value="${esc(g.me||'')}" placeholder="${esc(t('phMe'))}" maxlength="24" autocomplete="off">
+  <label>${esc(t('partnerName'))}</label><input id="other" value="${esc(g.other||'')}" placeholder="${esc(t('phOther'))}" maxlength="24" autocomplete="off">
   <div class="flag" id="perr"></div>
-  <div style="margin-top:14px"><button id="pair">💞 Pair us up</button></div></div>
-  <p class="sub" style="font-size:13px">Your partner opens this same page on their phone and types the same two names the other way round. The app matches you as a couple automatically (capitals and spaces don't matter).</p>
-  <p class="fine">Heads-up: anyone who types exactly the same two names lands in the same game, so don't post both full names publicly.</p>`;
+  <div style="margin-top:14px"><button id="pair">${esc(t('pairBtn'))}</button></div></div>
+  <p class="sub" style="font-size:13px">${esc(t('pairHelp'))}</p>
+  <p class="fine">${esc(t('pairWarn'))}</p>`;
   $('pair').onclick = async () => {
     const me = nice($('me').value), other = nice($('other').value);
-    if(!me || !other) return $('perr').textContent = 'Type both names.';
-    if(nn(me)===nn(other)) return $('perr').textContent = 'The two names need to be different.';
-    $('pair').disabled = true; $('pair').textContent = 'Pairing…';
-    P = {me, other}; localStorage.setItem(PROF, JSON.stringify(P)); await enterPair(); go('#/');
+    if(!me || !other) return $('perr').textContent = t('errBoth');
+    if(nn(me)===nn(other)) return $('perr').textContent = t('errDiff');
+    $('pair').disabled = true; $('pair').textContent = t('pairing');
+    P = {me, other}; PD = null; localStorage.setItem(PROF, JSON.stringify(P)); await enterPair(); go('#/');
   };
 }
 async function enterPair(){
   Sync.stop(); K = await deriveKeys(P.me, P.other); R = {}; SC = {};
   C = (()=>{ try{ return JSON.parse(localStorage.getItem('qmn.pair.'+K.pk.slice(0,20)))||null; }catch{ return null; } })() || {ev:{}, draft:null};
-  for(const [dt,ev] of Object.entries(C.ev)){ try{ R[dt] = await decJSON(ev.content); }catch{} }
+  const seen = seenImg(); let purged = false;
+  for(const [dt,ev] of Object.entries(C.ev)){
+    if(isImgEv(ev)){ if(seen.has(dt.slice(5))){ delete C.ev[dt]; purged = true; } else R[dt] = {img:true}; continue; }   // encrypted image: never decrypted here
+    try{ R[dt] = await decJSON(ev.content); }catch{} }
+  if(purged) saveC();
   const h = R['qm:h:'+K.mySlot];
   if(!h || h.name!==P.me) await publish('qm:h:'+K.mySlot, {t:'hello', name:P.me, at:Date.now()});
   await computeScores(); Sync.start();
 }
-function unpair(){ if(!confirm('Switch names? Your scores stay saved under the old names.')) return; Sync.stop(); K=null; C=null; R={}; localStorage.removeItem(PROF); P={me:P.me, other:''}; go('#/'); route(); }
+function unpair(){ if(!confirm(t('switchConfirm'))) return; Sync.stop(); clearImage(); clearPuzzle(); K=null; C=null; R={}; localStorage.removeItem(PROF); P={me:P.me, other:''}; go('#/'); route(); }
 
-function home(){
+/* ---------------- menu: four separate sections ---------------- */
+function menu(){
   VIEW = {passive:true};
-  const ot = OT(), joined = !!R['qm:h:'+otherSlot()], qs = quizzes();
+  const ot = OT(), joined = !!R['qm:h:'+otherSlot()];
+  const pend = sec => quizzes(sec).filter(q=>q.toSlot===K.mySlot && !(playOf(q.id)||{}).fin).length;
+  const pz = puzzles().filter(z=>z.toSlot===K.mySlot && !R['qm:zp:'+z.id]).length;
+  const tiles = [['main','💞',t('secMain'),t('menuMainDesc'),pend('main')], ['btc','🎭','Behind the Curtain',t('menuBtcDesc'),pend('btc')],
+                 ['puz','🧩',t('secPuz'),t('menuPuzDesc'),pz], ['fun','😂',t('secFun'),t('menuFunDesc'),pend('fun')]];
+  $app.innerHTML = `${head()}
+  <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div>`}</div>
+  <h2>${esc(t('menuTitle'))}</h2>
+  ${tiles.map(([k,ic,nm,ds,n])=>`<button class="tile" data-sec="${k}" id="tile-${k}"><span class="ti">${ic}</span><span class="tx"><b>${esc(nm)}</b><small>${esc(ds)}</small></span>${n?`<span class="badge">${esc(t('pendingBadge',{n}))}</span>`:''}</button>`).join('')}
+  <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
+  status();
+  $app.querySelectorAll('[data-sec]').forEach(b=>b.onclick=()=>go('#/s/'+b.dataset.sec));
+  $('sw').onclick = e => { e.preventDefault(); unpair(); };
+}
+
+function sectionHome(sec){
+  VIEW = {passive:true};
+  const ot = OT(), joined = !!R['qm:h:'+otherSlot()], qs = quizzes(sec), bank = SECS[sec].bank();
   const forMe = qs.filter(q=>q.toSlot===K.mySlot && !(playOf(q.id)||{}).fin);
   const mine = qs.filter(q=>q.bySlot===K.mySlot).reverse().slice(0,6);
-  const left = BANK.length - [...usedKeys()].filter(k=>k[0]==='b').length;
-  $app.innerHTML = `${head()}
-  <div class="card" id="pairbox">${joined ? `💞 <b>${esc(ME())}</b> &amp; <b>${esc(ot)}</b> are paired` :
-     `⏳ <b>Waiting for ${esc(ot)}</b> to join.<div class="flag">Ask ${esc(ot)} to open this page and type <b>${esc(ot)}</b> as their name and <b>${esc(ME())}</b> as partner. You can make a quiz now – it'll be waiting.</div>`}</div>
-  ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">🎯 ${esc(nameOf(q.bySlot))} made you a quiz!</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${q.qs.length} questions${p&&p.picks.length?` · ${p.picks.length} answered`:''}</div><button data-play="${q.id}">${p&&p.picks.length?'Carry on':'Play now'} →</button></div>`; }).join('')}
-  ${scoreboard()}
-  <div class="stack"><button id="mk">✏️ Make a quiz for ${esc(ot)}</button></div>
-  ${mine.length?`<div class="card" style="margin-top:14px"><h2>Your quizzes</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id];
-     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?`${esc(ot)} got ${outOf(s,q.qs.length)}`:p&&p.picks.length?`${esc(ot)} is answering (${p.picks.length}/${q.qs.length})`:`Waiting for ${esc(ot)}`}</div></div><button class="small sec" data-story="${q.id}" aria-label="Share to Instagram">📸</button></div>`; }).join('')}</div>`:''}
-  <p class="sub center" style="margin-top:16px;font-size:13px">${left} of ${BANK.length} bank questions still fresh · <a href="#" id="sw">switch names</a></p>`;
+  const left = bank.length - [...usedKeys(sec)].filter(k=>k[0]===SECS[sec].pre).length;
+  const intro = sec==='btc' ? `<div class="card"><div class="flag" style="margin:0">${th('btcIntro',{other:ot,n:NQ})}</div></div>` : sec==='fun' ? `<div class="card"><div class="flag" style="margin:0">${th('funIntro',{other:ot})}</div></div>` : '';
+  $app.innerHTML = `${head(sec)}
+  ${joined ? '' : `<div class="card" id="pairbox">${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div></div>`}
+  ${intro}
+  ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">${th('madeYouQuiz',{by:nameOf(q.bySlot)})}</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${t('nQuestions',{n:q.qs.length})}${p&&p.picks.length?t('answeredSuffix',{k:p.picks.length}):''}</div><button data-play="${q.id}">${esc(p&&p.picks.length?t('carryOn'):t('playNow'))} →</button></div>`; }).join('')}
+  ${scoreboard(sec)}
+  <div class="stack"><button id="mk">${th('makeQuiz',{other:ot})}</button></div>
+  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('yourQuizzes'))}</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id];
+     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(t('privAttached'))}</div>`:''}</div><button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`; }).join('')}</div>`:''}
+  <p class="sub center" style="margin-top:16px;font-size:13px">${esc(t('freshLeft',{left,total:bank.length}))}</p>`;
   status(); bindStory();
-  $('mk').onclick = () => { V = {}; go('#/create'); };
-  $('sw').onclick = e => { e.preventDefault(); unpair(); };
+  $('mk').onclick = () => { V = {}; go('#/create/'+sec); };
   $app.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>go('#/play/'+b.dataset.play));
 }
 
 /* --- create --- */
-const bkey = i => 'b'+i.toString(36), mkey = t => 'm'+hash(norm(t));
+const bkey = (i,sec) => SECS[sec||V.sec||'main'].pre+i.toString(36), mkey = q => 'm'+hash(norm(q));
 const keyOf = q => q.b!=null ? bkey(q.b) : mkey(q.t);
-const freshIdx = () => { const u = usedKeys(); return BANK.map((_,i)=>i).filter(i=>!u.has(bkey(i))); };
+const bankV = () => SECS[V.sec].bank();
+const freshIdx = () => { const u = usedKeys(V.sec); return bankV().map((_,i)=>i).filter(i=>!u.has(bkey(i))); };
 const fill = s => s.replace(/\{me\}/g, ME()).replace(/\{you\}/g, OT());
 const blankQs = () => Array.from({length:NQ},()=>({t:'',n:4,o:['','','',''],c:-1,b:null,g:null}));
-const saveDraft = () => { C.draft = {qs:V.qs, mix:V.mix, title:V.title}; saveC(); };
+const getDraft = () => V.sec==='main' ? C.draft : (C.dr||{})[V.sec];
+const saveDraft = () => { const d = {qs:V.qs, mix:V.mix, title:V.title}; if(V.sec==='main') C.draft = d; else (C.dr = C.dr||{})[V.sec] = d; saveC(); };   // the private image is never part of a saved draft
+const clearDraft = () => { if(V.sec==='main') C.draft = null; else if(C.dr) C.dr[V.sec] = null; };
 function problems(){
-  const seen = new Set(), used = usedKeys();
+  const seen = new Set(), used = usedKeys(V.sec);
   return V.qs.map(q => { const p=[]; let dup=false;
-    if(!q.t.trim()) p.push('Write the question');
+    if(!q.t.trim()) p.push(t('pWrite'));
     else { const k = keyOf(q);
-      if(used.has(k) || (q.b==null && used.has(mkey(q.t)))){ p.push('Already used in an earlier quiz – change it'); dup=true; }
-      else if(seen.has(k)){ p.push('Same as another question in this quiz'); dup=true; }
+      if(used.has(k) || (q.b==null && used.has(mkey(q.t)))){ p.push(t('pUsed')); dup=true; }
+      else if(seen.has(k)){ p.push(t('pSame')); dup=true; }
       seen.add(k); }
     const os = q.o.slice(0,q.n).map(x=>norm(x));
-    if(os.some(x=>!x)) p.push('Fill in all '+q.n+' options'); else if(new Set(os).size<q.n) p.push('Two options are the same');
-    if(q.c<0 || q.c>=q.n) p.push('Tap ✓ next to your true answer');
+    if(os.some(x=>!x)) p.push(t('pFill',{n:q.n})); else if(new Set(os).size<q.n) p.push(t('pTwoSame'));
+    if(q.c<0 || q.c>=q.n) p.push(t('pTick'));
     return {p,dup}; });
 }
 function refresh(){
   const pr = problems(); let ready = 0;
   pr.forEach((x,i)=>{ const f=$('fl'+i); if(!f) return; if(!x.p.length) ready++;
-    f.className='flag '+(x.dup?'bad':(x.p.length?'':'ok')); f.textContent = x.p.length ? x.p.join(' · ') : '✓ Ready';
+    f.className='flag '+(x.dup?'bad':(x.p.length?'':'ok')); f.textContent = x.p.length ? x.p.join(' · ') : t('ready');
     $('qb'+i).classList.toggle('dup',x.dup); });
-  const g = $('go'); g.disabled = ready<NQ; g.textContent = ready<NQ ? `${ready} of ${NQ} ready` : `💌 Send to ${OT()} →`;
-  $('left').textContent = `${freshIdx().length} of ${BANK.length} bank questions still fresh (never used by either of you)`;
+  const g = $('go'); g.disabled = ready<NQ || V.busy; g.textContent = ready<NQ ? t('readyN',{k:ready,n:NQ}) : t('sendTo',{other:OT()});
+  $('left').textContent = t('leftFresh',{left:freshIdx().length,total:bankV().length});
 }
 function generate(){
-  const fresh = freshIdx(); V.seen = V.seen || new Set();
-  if(!fresh.length){ V.notice = `All ${BANK.length} bank questions have been used in earlier quizzes, and I won't repeat any. Write your own below.`; return draw(); }
+  const BK = bankV(), fresh = freshIdx(); V.seen = V.seen || new Set();
+  if(!fresh.length){ V.notice = {k:'allUsed',v:{total:BK.length}}; return draw(); }
   const cur = new Set(V.qs.filter(q=>q.b!=null).map(q=>q.b));
   let pool = fresh.filter(i=>!V.seen.has(i) && !cur.has(i));
   if(pool.length<NQ){ pool = fresh.filter(i=>!cur.has(i)); if(pool.length<NQ) pool = fresh; }
-  const fun = shuffle(pool.filter(i=>BANK[i].g==='f')), rom = shuffle(pool.filter(i=>BANK[i].g==='r'));
-  const want = {playful:7, balanced:5, romantic:3}[V.mix||'balanced']; let wf = want, wr = NQ-wf;
-  if(fun.length<wf){ wf=fun.length; wr=NQ-wf; } if(rom.length<wr){ wr=rom.length; wf=Math.min(fun.length,NQ-wr); }
-  const pick = shuffle([...fun.slice(0,wf), ...rom.slice(0,wr)]), qs = blankQs();
-  pick.forEach((bi,k)=>{ const b=BANK[bi], o=shuffle(b.o.map(fill)); qs[k]={t:fill(b.t), n:o.length, o:[...o,'','',''].slice(0,4), c:-1, b:bi, g:b.g}; V.seen.add(bi); });
+  let pick, wf=0, want=0;
+  if(V.sec==='main'){
+    const fun = shuffle(pool.filter(i=>BK[i].g==='f')), rom = shuffle(pool.filter(i=>BK[i].g==='r'));
+    want = {playful:7, balanced:5, romantic:3}[V.mix||'balanced']; wf = want; let wr = NQ-wf;
+    if(fun.length<wf){ wf=fun.length; wr=NQ-wf; } if(rom.length<wr){ wr=rom.length; wf=Math.min(fun.length,NQ-wr); }
+    pick = shuffle([...fun.slice(0,wf), ...rom.slice(0,wr)]);
+  } else pick = shuffle(pool).slice(0,NQ);     // Behind the Curtain / funny round: any fresh question, never one already used in an earlier round of that section
+  const qs = blankQs();
+  pick.forEach((bi,k)=>{ const b=BK[bi], o=shuffle(b.o.map(fill)); qs[k]={t:fill(b.t), n:o.length, o:[...o,'','',''].slice(0,4), c:-1, b:bi, g:b.g}; V.seen.add(bi); });
   V.qs = qs; V.generated = true;
-  V.notice = pick.length<NQ ? `Only ${pick.length} fresh bank question${pick.length===1?'':'s'} left – write the other ${NQ-pick.length} yourself (no repeats).` : (wf!==want ? 'Not enough fresh questions of one type left, so the mix leans the other way.' : null);
+  V.notice = pick.length<NQ ? {k:'onlyFresh',v:{n:pick.length,m:NQ-pick.length}} : (V.sec==='main' && wf!==want ? {k:'mixLeans',v:{}} : null);
   saveDraft(); draw(); window.scrollTo(0,0);
 }
-function create(){
+function create(sec){
+  if(V.sec!==sec) V = {sec};
   VIEW = {onSync: () => { if($('go')) refresh(); }};
-  if(!V.qs){ const d = C.draft; V.qs = d&&d.qs&&d.qs.length===NQ ? d.qs : blankQs(); V.mix = (d&&d.mix)||'balanced'; V.title = (d&&d.title)||''; }
+  if(!V.qs){ const d = getDraft(); V.qs = d&&d.qs&&d.qs.length===NQ ? d.qs : blankQs(); V.mix = (d&&d.mix)||'balanced'; V.title = (d&&d.title)||''; }
   draw();
 }
+
+/* --- optional private image (Behind the Curtain only) ---
+   The image is shrunk to a small JPEG in memory, encrypted with the pair key (AES-GCM) and sent as its own event next to the quiz.
+   It is never previewed, never put in the DOM, localStorage drafts or a link in the creator flow – only a "private image attached" label. */
+const IMG_MAX_FILE = 20*1024*1024, IMG_MAX_BYTES = 40*1024;
+async function prepImage(file){
+  if(file.size>IMG_MAX_FILE) return {err:{k:'imgFileTooBig',v:{mb:20}}};
+  let bmp; try{ bmp = await createImageBitmap(file); }catch{ return {err:{k:'imgBad',v:{}}}; }
+  const c = document.createElement('canvas'), x = c.getContext('2d');
+  try{
+    for(const side of [800,640,520,420,340,260]){
+      const sc = Math.min(1, side/Math.max(bmp.width,bmp.height)); c.width = Math.max(1,Math.round(bmp.width*sc)); c.height = Math.max(1,Math.round(bmp.height*sc));
+      x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(bmp,0,0,c.width,c.height);
+      for(const q of [.82,.7,.58,.46,.35]){
+        const blob = await new Promise(r=>c.toBlob(r,'image/jpeg',q));
+        if(blob && blob.size<=IMG_MAX_BYTES) return {bytes:new Uint8Array(await blob.arrayBuffer())}; }
+    }
+  } finally { bmp.close(); c.width=c.height=0; }
+  return {err:{k:'imgTooBig',v:{}}};
+}
 function draw(){
-  const y = window.scrollY, starter = V.starter, n = quizzes().filter(q=>q.bySlot===K.mySlot).length+1;
-  $app.innerHTML = `<div class="top"><h1>New quiz</h1><button class="small sec" id="bk">✕</button></div>
-  <p class="sub">From ${esc(ME())} to ${esc(OT())} · ${NQ} questions · 3 or 4 options each</p>
-  <div class="card"><label style="margin-top:0">Quiz title</label><input id="title" value="${esc(V.title||'')}" placeholder="How well do you know ${esc(ME())}? #${n}" maxlength="60">
-    <label>Auto-generate</label>
-    <div class="seg" id="mix">${['playful','balanced','romantic'].map(m=>`<button data-mix="${m}" class="${V.mix===m?'on':''}">${{playful:'😜 Playful',balanced:'⚖️ Half & half',romantic:'💕 Romantic'}[m]}</button>`).join('')}</div>
-    <div style="margin-top:10px"><button id="gen">🎲 ${V.generated?'Regenerate – fresh 10':'Generate 10 questions'}</button></div>
+  const sec = V.sec, y = window.scrollY, starter = V.starter, n = quizzes(sec).filter(q=>q.bySlot===K.mySlot).length+1, BK = bankV();
+  const defTitle = sec==='main' ? t('titleDefault',{me:ME(),n}) : t(sec==='btc'?'titleBtc':'titleFun',{n});
+  const noticeHtml = V.notice ? `<div class="notice" id="notice">${th(V.notice.k,V.notice.v)}</div>` : '';
+  const imgCard = sec!=='btc' ? '' : `<div class="card" id="imgcard"><label style="margin-top:0">${esc(t('imgTitle'))}</label>
+    ${V.img ? `<div class="flag ok" id="imgok">${esc(t('imgAttached'))} · ${Math.max(1,Math.round(V.img.bytes.length/1024))} KB</div><div style="margin-top:8px"><button class="sec small" id="imgrm">${esc(t('imgRemove'))}</button></div>`
+      : `<div class="flag">${th('imgHelp',{other:OT(),n:NQ})}</div><div style="margin-top:8px"><button class="sec" id="imgbtn">${esc(t('imgChoose'))}</button><input type="file" id="imgfile" accept="image/*" hidden></div>`}
+    <div class="flag bad" id="imgerr">${V.imgErr?esc(t(V.imgErr.k,V.imgErr.v)):''}</div>
+    <div class="fine" id="imgdisc">${esc(t('infoDisclaimer'))}</div></div>`;
+  $app.innerHTML = `${head(sec)}<div class="top"><h1>${esc(t('newQuiz'))}</h1><button class="small sec" id="bk">✕</button></div>
+  <p class="sub">${th('createSub',{me:ME(),other:OT(),nq:t('nQuestions',{n:NQ})})}</p>
+  <div class="card"><label style="margin-top:0">${esc(t('quizTitle'))}</label><input id="title" value="${esc(V.title||'')}" placeholder="${esc(defTitle)}" maxlength="60">
+    ${sec==='main'?`<label>${esc(t('autoGen'))}</label>
+    <div class="seg" id="mix">${['playful','balanced','romantic'].map(m=>`<button data-mix="${m}" class="${V.mix===m?'on':''}">${esc(t({playful:'mixPlayful',balanced:'mixBalanced',romantic:'mixRomantic'}[m]))}</button>`).join('')}</div>`:''}
+    <div style="margin-top:10px"><button id="gen">🎲 ${esc(V.generated?t('regenBtn'):t('genBtn'))}</button></div>
     <div class="flag" id="left"></div>
-    <div class="flag">Questions are about <b>you</b>. Tap ✓ on <b>your own true answer</b> for each. Edit anything you like.</div>
-    ${V.notice?`<div class="notice" id="notice">${esc(V.notice)}</div>`:''}</div>
-  ${V.qs.map((x,i)=>`<div class="qbox" id="qb${i}"><div class="n"><span>Question ${i+1} ${x.g?`<span class="chip">${TAGNAME[x.g]}</span>`:''}</span>
-      <button class="small sec" data-st="${i}">💡 Ideas</button></div>
-    ${starter===i?`<div class="starter">${(V.starterList||[]).map(bi=>`<button class="sec" data-pick="${bi}">${esc(fill(BANK[bi].t))}</button>`).join('')||'<div class="flag">No fresh ideas left.</div>'}</div>`:''}
-    <label>Question</label><input data-t="${i}" value="${esc(x.t)}" placeholder="Write a question about you / us" maxlength="140">
-    <label>Options <span class="seg mini" style="display:inline-flex;margin-left:6px">${[3,4].map(k=>`<button data-n="${i}:${k}" class="${x.n===k?'on':''}">${k}</button>`).join('')}</span></label>
-    ${[0,1,2,3].slice(0,x.n).map(j=>`<div class="opt-in"><button class="rad ${x.c===j?'on':''}" data-c="${i}:${j}" aria-label="true answer ${j+1}">✓</button><input data-o="${i}:${j}" value="${esc(x.o[j])}" placeholder="Option ${j+1}" maxlength="60"></div>`).join('')}
+    <div class="flag">${t('aboutYou')}</div>
+    ${noticeHtml}</div>
+  ${V.qs.map((x,i)=>`<div class="qbox" id="qb${i}"><div class="n"><span>${esc(t('questionN',{i:i+1}))} ${x.g?`<span class="chip">${esc(TAGNAME(x.g))}</span>`:''}</span>
+      <button class="small sec" data-st="${i}">${esc(t('ideas'))}</button></div>
+    ${starter===i?`<div class="starter">${(V.starterList||[]).map(bi=>`<button class="sec" data-pick="${bi}">${esc(fill(BK[bi].t))}</button>`).join('')||`<div class="flag">${esc(t('noIdeas'))}</div>`}</div>`:''}
+    <label>${esc(t('lblQuestion'))}</label><input data-t="${i}" value="${esc(x.t)}" placeholder="${esc(t('phQuestion'))}" maxlength="140">
+    <label>${esc(t('lblOptions'))} <span class="seg mini" style="display:inline-flex;margin-left:6px">${[3,4].map(k=>`<button data-n="${i}:${k}" class="${x.n===k?'on':''}">${k}</button>`).join('')}</span></label>
+    ${[0,1,2,3].slice(0,x.n).map(j=>`<div class="opt-in"><button class="rad ${x.c===j?'on':''}" data-c="${i}:${j}" aria-label="${esc(t('ariaTrue',{j:j+1}))}">✓</button><input data-o="${i}:${j}" value="${esc(x.o[j])}" placeholder="${esc(t('phOption',{j:j+1}))}" maxlength="60"></div>`).join('')}
     <div class="flag" id="fl${i}"></div></div>`).join('')}
+  ${imgCard}
   <div class="stack"><button id="go"></button></div>`;
-  $('bk').onclick = () => { saveDraft(); go('#/'); };
+  $('bk').onclick = () => { saveDraft(); go('#/s/'+sec); };
   $('title').oninput = e => { V.title = e.target.value; saveDraft(); };
   $app.querySelectorAll('[data-mix]').forEach(b=>b.onclick=()=>{ V.mix=b.dataset.mix; saveDraft(); draw(); });
   $('gen').onclick = generate;
@@ -264,34 +345,196 @@ function draw(){
   $app.querySelectorAll('[data-st]').forEach(el=>el.onclick=()=>{ const i=+el.dataset.st;
     if(V.starter===i) V.starter=null; else { const cur=new Set(V.qs.map(q=>q.b)); V.starter=i; V.starterList=shuffle(freshIdx().filter(b=>!cur.has(b))).slice(0,4); }
     draw(); window.scrollTo(0,y); });
-  $app.querySelectorAll('[data-pick]').forEach(el=>el.onclick=()=>{ const bi=+el.dataset.pick, b=BANK[bi], o=b.o.map(fill), i=V.starter;
+  $app.querySelectorAll('[data-pick]').forEach(el=>el.onclick=()=>{ const bi=+el.dataset.pick, b=BK[bi], o=b.o.map(fill), i=V.starter;
     V.qs[i]={t:fill(b.t), n:o.length, o:[...o,'','',''].slice(0,4), c:-1, b:bi, g:b.g}; V.starter=null; saveDraft(); draw(); window.scrollTo(0,y); });
+  if($('imgbtn')) $('imgbtn').onclick = () => $('imgfile').click();
+  if($('imgfile')) $('imgfile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+    $('imgerr').textContent = t('imgWorking'); const r = await prepImage(f);
+    if(r.err){ V.imgErr = r.err; } else { V.imgErr = null; V.img = {bytes:r.bytes}; }
+    draw(); };
+  if($('imgrm')) $('imgrm').onclick = () => { if(V.img) V.img.bytes.fill(0); V.img = null; V.imgErr = null; draw(); };
   $('go').onclick = async () => {
-    if(problems().some(x=>x.p.length)) return;
-    $('go').disabled = true; $('go').textContent = 'Sending…';
-    const id = rid(), title = (V.title||'').trim() || `How well do you know ${ME()}? #${n}`;
+    if(problems().some(x=>x.p.length) || V.busy) return;
+    V.busy = true; $('go').disabled = true; $('go').textContent = t('sending');
+    const id = rid(), title = (V.title||'').trim() || defTitle;
     const qs = V.qs.map(x=>({t:x.t.trim(), o:x.o.slice(0,x.n).map(s=>s.trim()), g:x.g||null, key:keyOf(x)}));
     const k = await encJSON(V.qs.map(x=>x.c), await ansKey(id));   // answer key: separately encrypted, never rendered before a guess
-    await publish('qm:q:'+id, {t:'quiz', id, title, by:ME(), bySlot:K.mySlot, toSlot:otherSlot(), at:Date.now(), qs, k});
-    C.draft = null; saveC(); V = {}; go('#/sent/'+id);
+    let img = false;
+    if(sec==='btc' && V.img){ await publishImg(id, V.img.bytes); img = true; V.img.bytes.fill(0); V.img = null; }
+    await publish('qm:q:'+id, {t:'quiz', id, title, by:ME(), bySlot:K.mySlot, toSlot:otherSlot(), at:Date.now(), qs, k, img, sec});
+    clearDraft(); saveC(); V = {}; go('#/sent/'+id);
   };
   refresh();
 }
+
+/* ---------------- Virtual puzzle: one partner's picture cut into 24 shuffled pieces ----------------
+   Same privacy model as the Behind the Curtain image: encrypted with the pair key, view-once, never previewed to the sender,
+   pieces exist only on the receiver's results screen and are removed on finish / leaving / hiding the tab / unload. */
+const puzzles = () => Object.entries(R).filter(([d])=>d.startsWith('qm:z:')).map(([,v])=>v).sort((x,y)=>x.at-y.at);
+const fmtTime = ms => { const s = Math.round(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); };
+let PZ = null, PZBUSY = null;
+async function prepPuzzleImage(file){
+  if(file.size>IMG_MAX_FILE) return {err:{k:'imgFileTooBig',v:{mb:20}}};
+  let bmp; try{ bmp = await createImageBitmap(file); }catch{ return {err:{k:'imgBad',v:{}}}; }
+  const land = bmp.width>=bmp.height, cols = land?6:4, rows = land?4:6, ar = cols/rows;
+  let sw = bmp.width, sh = bmp.height; if(sw/sh>ar) sw = Math.round(sh*ar); else sh = Math.round(sw/ar);
+  const sx = Math.round((bmp.width-sw)/2), sy = Math.round((bmp.height-sh)/2);
+  const c = document.createElement('canvas'), x = c.getContext('2d');
+  try{
+    for(const cell of [100,84,72,60,48,40]){
+      c.width = cols*cell; c.height = rows*cell; x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(bmp,sx,sy,sw,sh,0,0,c.width,c.height);
+      for(const q of [.82,.7,.58,.46,.35]){
+        const blob = await new Promise(r=>c.toBlob(r,'image/jpeg',q));
+        if(blob && blob.size<=IMG_MAX_BYTES) return {bytes:new Uint8Array(await blob.arrayBuffer())}; }
+    }
+  } finally { bmp.close(); c.width=c.height=0; }
+  return {err:{k:'imgTooBig',v:{}}};
+}
+function puzHome(){
+  VIEW = {passive:true};
+  const ot = OT(), zs = puzzles(), me = K.mySlot;
+  const incoming = zs.filter(z=>z.toSlot===me && !R['qm:zp:'+z.id]).reverse();
+  const mine = zs.filter(z=>z.bySlot===me).reverse().slice(0,8);
+  const stat = z => { const p = R['qm:zp:'+z.id]; return p ? (p.st==='solved' ? th('puzStatusSolved',{who:ot,moves:p.moves,time:fmtTime(p.ms)}) : th('puzStatusLeft',{who:ot})) : th('puzStatusWait',{who:ot}); };
+  $app.innerHTML = `${head('puz')}
+  <div class="card"><div class="flag" style="margin:0">${th('puzIntro',{other:ot})}</div></div>
+  ${incoming.map(z=>`<div class="card todo"><div class="t">${th('puzIncoming',{by:nameOf(z.bySlot)})}</div><div style="margin-top:10px"><button data-pz="${z.id}">${esc(t('puzSolve'))}</button></div></div>`).join('')}
+  <div class="stack"><button id="pznew">${th('puzMake',{other:ot})}</button></div>
+  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(t('privAttached'))}</div><div class="s">${stat(z)}</div></div></div>`).join('')}</div>`:''}
+  <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
+  status();
+  $('pznew').onclick = () => { V = {}; go('#/puz/new'); };
+  $app.querySelectorAll('[data-pz]').forEach(b=>b.onclick=()=>go('#/puz/play/'+b.dataset.pz));
+}
+function puzNew(){
+  VIEW = {};
+  if(!V.pzNew) V = {pzNew:true};
+  const ot = OT();
+  $app.innerHTML = `${head('puz')}<h1>${esc(t('puzNewTitle'))}</h1>
+  <div class="card" id="pzcard">
+   ${V.img ? `<div class="flag ok" id="imgok">${esc(t('puzAttached',{kb:Math.max(1,Math.round(V.img.bytes.length/1024))}))}</div><div class="row" style="margin-top:10px"><button class="sec small" id="imgrm">${esc(t('imgRemove'))}</button><button id="pzsend">${th('puzSend',{other:ot})}</button></div>`
+     : `<div class="flag">${th('puzNewHelp',{other:ot})}</div><div style="margin-top:8px"><button class="sec" id="imgbtn">${esc(t('puzChoose'))}</button><input type="file" id="imgfile" accept="image/*" hidden></div>`}
+   <div class="flag bad" id="imgerr">${V.imgErr?esc(t(V.imgErr.k,V.imgErr.v)):''}</div>
+   <div class="fine">${esc(t('infoDisclaimer'))}</div></div>`;
+  status();
+  if($('imgbtn')) $('imgbtn').onclick = () => $('imgfile').click();
+  if($('imgfile')) $('imgfile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+    $('imgerr').textContent = t('imgWorking'); const r = await prepPuzzleImage(f);
+    if(r.err) V.imgErr = r.err; else { V.imgErr = null; V.img = {bytes:r.bytes}; }
+    puzNew(); };
+  if($('imgrm')) $('imgrm').onclick = () => { if(V.img) V.img.bytes.fill(0); V.img = null; puzNew(); };
+  if($('pzsend')) $('pzsend').onclick = async () => {
+    if(!V.img || V.busy) return; V.busy = true; $('pzsend').disabled = true; $('pzsend').textContent = t('sending');
+    const id = rid(); await publishImg(id, V.img.bytes); V.img.bytes.fill(0);
+    await publish('qm:z:'+id, {t:'puz', id, by:ME(), bySlot:K.mySlot, toSlot:otherSlot(), at:Date.now()});
+    V = {}; go('#/s/puz');
+  };
+}
+function clearPuzzle(){
+  if(!PZ) return; const z = PZ; PZ = null;
+  z.pieces.forEach(c=>{ c.width = c.height = 0; c.remove(); });
+  document.querySelectorAll('canvas.pzp').forEach(c=>{ c.width = c.height = 0; c.remove(); });
+  if(!z.done && K && C){ publish('qm:zp:'+z.id, {t:'zp', id:z.id, st:'left', at:Date.now()}).catch(()=>{}); }
+  const w = $('pzwrap'); if(w) w.innerHTML = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
+}
+async function puzPlay(id){
+  const z = R['qm:z:'+id];
+  if(!z){ $app.innerHTML = `${head('puz')}<p class="sub">${esc(t('loadingQuiz'))}</p>`; VIEW = {onSync:()=>route(true)}; status(); return; }
+  if(z.toSlot!==K.mySlot) return go('#/s/puz');
+  if(PZ && PZ.id===id){ VIEW = {}; return renderPuz(); }
+  const ev = C.ev['qm:i:'+id]; let body;
+  VIEW = {onSync:()=>{ if(!PZ && !PZBUSY) route(true); }};
+  if(seenImg().has(id) || (ev && !isImgEv(ev))) body = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
+  else if(!ev) body = `<div class="flag center" id="pzwait">${esc(t('puzWait'))}</div>`;
+  else body = `<p class="sub">${esc(t('puzStartHelp'))}</p><button id="pzgo">${esc(t('puzStart'))}</button>`;
+  $app.innerHTML = `${head('puz')}<h1>${th('puzIncoming',{by:nameOf(z.bySlot)})}</h1><div id="pzwrap">${body}</div><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
+  status();
+  if($('pzgo')) $('pzgo').onclick = () => startPuzzle(id);
+}
+async function startPuzzle(id){
+  if(PZBUSY||PZ) return; PZBUSY = id; VIEW = {};
+  try{
+    const ev = C.ev['qm:i:'+id], u = unb64(ev.content), key = await imgKey(id);
+    const bytes = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:u.slice(0,12)}, key, u.slice(12)));
+    let bmp; try{ bmp = await createImageBitmap(new Blob([bytes],{type:'image/jpeg'})); } finally { bytes.fill(0); u.fill(0); }
+    const cols = bmp.width>=bmp.height ? 6 : 4, rows = 24/cols, cell = Math.floor(Math.min(bmp.width/cols, bmp.height/rows)), pieces = [];
+    for(let p=0;p<24;p++){ const c = document.createElement('canvas'); c.width = c.height = cell; c.className = 'pzp'; c.dataset.p = p;
+      c.getContext('2d').drawImage(bmp, (p%cols)*cell, Math.floor(p/cols)*cell, cell, cell, 0, 0, cell, cell);
+      ['contextmenu','dragstart','selectstart'].forEach(e=>c.addEventListener(e, ev=>ev.preventDefault())); attachDrag(c); pieces.push(c); }
+    bmp.close();
+    if(location.hash!=='#/puz/play/'+id || document.hidden){ pieces.forEach(c=>{ c.width=c.height=0; }); return; }
+    let order = shuffle([...Array(24).keys()]); while(order.every((v,i)=>v===i)) order = shuffle(order);
+    PZ = {id, cols, rows, pieces, slots:Array(24).fill(-1), tray:order, moves:0, t0:Date.now(), done:false, ms:0};
+    await consumeImage(id);        // view-once: the encrypted copy is forgotten here and overwritten on the relays
+    renderPuz();
+  }catch(e){ const w = $('pzwrap'); if(w) w.innerHTML = ''; }
+  finally{ PZBUSY = null; }
+}
+function renderPuz(){
+  const z = PZ; if(!z) return;
+  const avail = Math.min($app.clientWidth||360, z.cols===6?480:300), cell = Math.floor(avail/z.cols);
+  $app.innerHTML = `${head('puz')}<div id="pzwrap"><div class="flag center" id="pzstat"></div>
+    <div id="pzboard" class="pzboard" style="width:${cell*z.cols}px;grid-template-columns:repeat(${z.cols},${cell}px)">${[...Array(24).keys()].map(s=>`<div class="pzslot" data-s="${s}" style="width:${cell}px;height:${cell}px"></div>`).join('')}</div>
+    <div id="pztray" class="pztray"></div><div id="pzmsg" class="msg ok" style="display:none"></div></div>
+    <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
+  status(); layoutPuz();
+}
+function layoutPuz(){
+  const z = PZ; if(!z) return;
+  const board = $('pzboard'), tray = $('pztray'); if(!board) return;
+  const cell = board.querySelector('.pzslot').offsetWidth;
+  z.pieces.forEach(c=>{ c.style.cssText = `width:${cell}px;height:${cell}px`; });
+  board.querySelectorAll('.pzslot').forEach(el=>{ const p = z.slots[+el.dataset.s]; if(p>=0) el.appendChild(z.pieces[p]); });
+  z.tray.forEach(p=>tray.appendChild(z.pieces[p]));
+  const ok = z.slots.filter((p,s)=>p===s).length;
+  if(ok===24){ if(!z.done){ z.done = true; z.ms = Date.now()-z.t0;
+      publish('qm:zp:'+z.id, {t:'zp', id:z.id, st:'solved', moves:z.moves, ms:z.ms, at:Date.now()}); } }
+  board.classList.toggle('solved', z.done); tray.style.display = z.done ? 'none' : '';
+  $('pzstat').textContent = z.done ? '' : t('puzDragHint',{k:ok,n:24});
+  const m = $('pzmsg'); m.style.display = z.done ? '' : 'none'; if(z.done) m.textContent = t('puzSolved',{moves:z.moves,time:fmtTime(z.ms)});
+}
+function dropPiece(p, s){
+  const z = PZ; if(!z||z.done) return; const cur = z.slots.indexOf(p);
+  if(s>=0){ const q = z.slots[s];
+    if(q!==p){ if(cur>=0) z.slots[cur] = q; else { z.tray = z.tray.filter(x=>x!==p); if(q>=0) z.tray.push(q); } z.slots[s] = p; z.moves++; } }
+  else if(cur>=0){ z.slots[cur] = -1; z.tray.push(p); z.moves++; }
+  layoutPuz();
+}
+function attachDrag(c){
+  c.addEventListener('pointerdown', e=>{
+    if(!PZ || PZ.done) return; e.preventDefault();
+    const ox = e.clientX, oy = e.clientY; c.setPointerCapture(e.pointerId); c.style.position = 'relative'; c.style.zIndex = 50; c.classList.add('drag');
+    const mv = ev => { c.style.transform = `translate(${ev.clientX-ox}px,${ev.clientY-oy}px) scale(1.08)`; };
+    const up = ev => { c.removeEventListener('pointermove',mv); c.removeEventListener('pointerup',up); c.removeEventListener('pointercancel',up);
+      try{ c.releasePointerCapture(ev.pointerId); }catch{}
+      c.classList.remove('drag'); c.style.transform = ''; c.style.zIndex = '';
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY), se = els.find(el=>el.classList && el.classList.contains('pzslot'));
+      const moved = Math.abs(ev.clientX-ox)+Math.abs(ev.clientY-oy) > 6;
+      if(moved) dropPiece(+c.dataset.p, se ? +se.dataset.s : -1); else layoutPuz(); };
+    c.addEventListener('pointermove',mv); c.addEventListener('pointerup',up); c.addEventListener('pointercancel',up);
+  });
+}
+
 function sent(id){
-  const q = R['qm:q:'+id]; if(!q) return go('#/');
+  const q = R['qm:q:'+id]; if(!q) return go('#/'); const sec = secOf(q);
   VIEW = {passive:true};
   const ev = C.ev['qm:q:'+id], acks = (Sync.acks[ev.id]||new Set()).size;
-  $app.innerHTML = `${head()}<h1 class="center" style="margin-top:20px">Sent! 💌</h1>
-  <p class="sub center">“${esc(q.title)}” is waiting for ${esc(OT())}. They'll see it as soon as they open QYZ4U – nothing to copy or send.</p>
-  <p class="flag center" id="saved">${acks?`✓ Saved on ${acks} server${acks===1?'':'s'}`:'Saving…'}</p>
-  <div class="stack"><button class="ig" id="ig">📸 Share to Instagram story</button><button class="sec" id="hm">Back to scoreboard</button></div>`;
-  VIEW.onAck = () => { const n=(Sync.acks[ev.id]||new Set()).size, el=$('saved'); if(el && n) el.textContent=`✓ Saved on ${n} server${n===1?'':'s'}`; };
-  status(); $('ig').onclick = () => storyFor(id); $('hm').onclick = () => go('#/');
+  const savedTxt = n => t('saved',{n});
+  $app.innerHTML = `${head(sec)}<h1 class="center" style="margin-top:20px">${esc(t('sentTitle'))}</h1>
+  <p class="sub center">${th('sentBody',{title:q.title,other:OT()})}</p>
+  ${q.img?`<p class="flag center" data-priv="1">${esc(t('privAttached'))}</p>`:''}
+  <p class="flag center" id="saved">${acks?esc(savedTxt(acks)):esc(t('saving'))}</p>
+  <div class="stack"><button class="ig" id="ig">${esc(t('shareStory'))}</button><button class="sec" id="hm">${esc(t('backScore'))}</button></div>`;
+  VIEW.onAck = () => { const n=(Sync.acks[ev.id]||new Set()).size, el=$('saved'); if(el && n) el.textContent=savedTxt(n); };
+  status(); $('ig').onclick = () => storyFor(id); $('hm').onclick = () => go('#/s/'+sec);
 }
 
 /* --- play --- */
 async function play(id){
-  const q = R['qm:q:'+id]; if(!q) { $app.innerHTML = `${head()}<p class="sub">Loading quiz…</p>`; VIEW={passive:true}; status(); return; }
+  const q = R['qm:q:'+id]; if(!q) { $app.innerHTML = `${head()}<p class="sub">${esc(t('loadingQuiz'))}</p>`; VIEW={passive:true}; status(); return; }
+  const sec = secOf(q);
   if(q.toSlot!==K.mySlot) return go('#/round/'+id);
   VIEW = {};
   const p = playOf(id) || {t:'play', id, picks:[], fin:null}, n = q.qs.length;
@@ -299,13 +542,13 @@ async function play(id){
   if(!V.play || V.play.id!==id) V = {play:{id, started: p.picks.length>0, reveal:null, score:null}};
   const S = V.play;
   if(!S.started){
-    $app.innerHTML = `${head()}<h1>${esc(nameOf(q.bySlot))} quizzed you! 💘</h1><p class="sub">“${esc(q.title)}” · ${n} questions. Pick the answer ${esc(nameOf(q.bySlot))} chose. Each answer locks in when you tap it.</p>${scoreboard()}<button id="st">Start</button>`;
+    $app.innerHTML = `${head(sec)}<h1>${th('quizzedYou',{by:nameOf(q.bySlot)})}</h1><p class="sub">${th('playIntro',{title:q.title,nq:t('nQuestions',{n}),by:nameOf(q.bySlot)})}</p>${scoreboard(sec)}<button id="st">${esc(t('start'))}</button>`;
     status(); bindStory(); $('st').onclick = () => { S.started = true; play(id); }; return;
   }
   const i = S.reveal!=null ? S.reveal.i : p.picks.length, x = q.qs[i];
   const running = S.score!=null ? S.score : null;
   let html = `<div class="prog"><i style="width:${Math.round((p.picks.length)/n*100)}%"></i></div>
-    <div class="top"><span class="sub" style="margin:0">Question ${i+1} of ${n} ${x.g?`<span class="chip">${TAGNAME[x.g]||''}</span>`:''}</span><span class="sub" style="margin:0" id="runsc">${running!=null?`Score ${running}`:''}</span></div>
+    <div class="top"><span class="sub" style="margin:0">${esc(t('qOfN',{i:i+1,n}))} ${x.g?`<span class="chip">${esc(TAGNAME(x.g))}</span>`:''}</span><span class="sub" style="margin:0" id="runsc">${running!=null?esc(t('score',{s:running})):''}</span></div>
     <div class="qtext" id="qt">${esc(x.t)}</div>`;
   if(!S.reveal){
     html += x.o.map((o,j)=>`<button class="opt" data-j="${j}">${esc(o)}</button>`).join('');
@@ -319,34 +562,99 @@ async function play(id){
   } else {
     const {pick, correct} = S.reveal, ok = pick===correct;
     html += x.o.map((o,j)=>`<div class="opt ${j===correct?'ok':(j===pick?'bad':'dim')}" style="padding:14px 16px;border-radius:14px">${j===correct?'✅ ':(j===pick?'❌ ':'')}${esc(o)}</div>`).join('');
-    html += `<div class="msg ${ok?'ok':'bad'}" id="rv">${ok?'Correct!':`Not quite – ${esc(nameOf(q.bySlot))} chose “${esc(x.o[correct])}”`}</div>
-      <button id="nx">${i+1<n?'Next question →':'See my score →'}</button>`;
+    html += `<div class="msg ${ok?'ok':'bad'}" id="rv">${ok?esc(t('correct')):th('notQuite',{by:nameOf(q.bySlot),ans:x.o[correct]})}</div>
+      <button id="nx">${esc(i+1<n?t('next'):t('seeScore'))}</button>`;
     $app.innerHTML = html;
     $('nx').onclick = () => { S.reveal = null; if(i+1>=n){ V = {}; go('#/round/'+id); } else play(id); };
   }
 }
+
+/* --- results screen (+ the private image, shown ONLY here and ONLY for a perfect score) --- */
+const SEEN = 'qmn.imgseen';
+const seenImg = () => { try{ return new Set(JSON.parse(localStorage.getItem(SEEN))||[]); }catch{ return new Set(); } };
+const isImgEv = ev => !!(ev && ev.tags && ev.tags.some(g=>g[0]==='x'));
+let IMG = null, PRIVBUSY = null;   // IMG = {id, bmp}: decoded picture held in memory only while the results screen is open
+function clearImage(){
+  if(IMG){ try{ IMG.bmp.close(); }catch{} IMG = null; }
+  document.querySelectorAll('canvas.priv').forEach(c=>{ c.width = c.height = 0; c.remove(); });
+  const b = $('privbox'); if(b) b.innerHTML = '';
+}
+function drawPriv(){
+  const box = $('privbox'); if(!box || !IMG) return;
+  box.innerHTML = `<div class="card center"><h2>${esc(t('privHead'))}</h2></div>`;
+  const c = document.createElement('canvas'); c.className = 'priv'; c.width = IMG.bmp.width; c.height = IMG.bmp.height;
+  c.getContext('2d').drawImage(IMG.bmp, 0, 0);
+  ['contextmenu','dragstart','selectstart'].forEach(ev=>c.addEventListener(ev, e=>e.preventDefault()));
+  box.firstChild.appendChild(c);
+}
+async function privImage(id){
+  const box = $('privbox'); if(!box) return;
+  if(IMG && IMG.id===id) return drawPriv();
+  if(PRIVBUSY===id) return;
+  const ev = C.ev['qm:i:'+id];
+  if(seenImg().has(id) || (ev && !isImgEv(ev))){ box.innerHTML = `<div class="flag center" id="privgone">${esc(t('privCleared'))}</div>`; return; }
+  if(!ev){ box.innerHTML = `<div class="flag center" id="privwait">${esc(t('privLoading'))}</div>`; return; }
+  PRIVBUSY = id;
+  try{
+    const u = unb64(ev.content), key = await imgKey(id);
+    const bytes = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:u.slice(0,12)}, key, u.slice(12)));
+    let bmp; try{ bmp = await createImageBitmap(new Blob([bytes],{type:'image/jpeg'})); } finally { bytes.fill(0); u.fill(0); }
+    if(location.hash!=='#/round/'+id || document.hidden || IMG){ bmp.close(); return; }
+    IMG = {id, bmp};
+    await consumeImage(id);       // view-once: forget it on this device and overwrite it on the relays BEFORE/while it is on screen
+    drawPriv();
+  }catch(e){ box.innerHTML = ''; }
+  finally{ PRIVBUSY = null; }
+}
+async function consumeImage(id){
+  const s = seenImg(); s.add(id); try{ localStorage.setItem(SEEN, JSON.stringify([...s])); }catch{}
+  delete R['qm:i:'+id];
+  await publish('qm:i:'+id, {t:'imgx', id, at:Date.now()});   // tiny tombstone replaces the encrypted image in the local cache and on the relays
+}
+['pagehide','beforeunload'].forEach(e=>window.addEventListener(e, ()=>{ clearImage(); clearPuzzle(); }));
+document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ clearImage(); clearPuzzle(); } else if(K && /^#?\/(round|puz\/play)\//.test(location.hash.replace(/^#/,'')||'')) route(true); });
+
 function round(id){
-  const q = R['qm:q:'+id]; if(!q) return go('#/');
+  const q = R['qm:q:'+id]; if(!q) return go('#/'); const sec = secOf(q);
   VIEW = {passive:true};
   const s = SC[id], n = q.qs.length, mineToPlay = q.toSlot===K.mySlot, who = nameOf(q.toSlot), p = playOf(id);
-  if(s==null){ $app.innerHTML = `${head()}<h1>“${esc(q.title)}”</h1><p class="sub">${p&&p.picks.length?`${esc(who)} is answering (${p.picks.length}/${n})…`:`Waiting for ${esc(who)} to play.`}</p><button class="ig" id="ig">📸 Share to Instagram story</button><div style="margin-top:10px"><button class="sec" id="hm">Back</button></div>`;
-    status(); $('ig').onclick=()=>storyFor(id); $('hm').onclick=()=>go('#/'); return; }
+  if(s==null){ $app.innerHTML = `${head(sec)}<h1>“${esc(q.title)}”</h1><p class="sub">${p&&p.picks.length?th('answering',{who,k:p.picks.length,n}):th('waitingPlay',{who})}</p><button class="ig" id="ig">${esc(t('shareStory'))}</button><div style="margin-top:10px"><button class="sec" id="hm">${esc(t('back'))}</button></div>`;
+    status(); $('ig').onclick=()=>storyFor(id); $('hm').onclick=()=>go('#/s/'+sec); return; }
   const emoji = s===n?'🏆':s>=n/2?'🎉':'😅';
-  $app.innerHTML = `${head()}<h1 class="center">${emoji} ${mineToPlay?'You got':esc(who)+' got'}</h1><div class="big" id="final">${outOf(s,n)}</div>
-  <p class="sub center">on ${mineToPlay?esc(nameOf(q.bySlot))+"'s":'your'} quiz “${esc(q.title)}”</p>${scoreboard()}
-  <div class="stack"><button class="ig" id="ig">📸 Share score to Instagram story</button>
-  <button class="sec" id="mk">✏️ ${mineToPlay?`My turn – make a quiz for ${esc(OT())}`:`Make another quiz for ${esc(OT())}`}</button><button class="sec" id="hm">Scoreboard</button></div>`;
-  status(); bindStory(); $('ig').onclick=()=>storyFor(id); $('mk').onclick=()=>{ V={}; go('#/create'); }; $('hm').onclick=()=>go('#/');
+  $app.innerHTML = `${head(sec)}<h1 class="center">${emoji} ${mineToPlay?esc(t('youGot')):th('whoGot',{who})}</h1><div class="big" id="final">${outOf(s,n)}</div>
+  <p class="sub center">${mineToPlay?th('onTheirQuiz',{by:nameOf(q.bySlot),title:q.title}):th('onYourQuiz',{title:q.title})}</p>${mineToPlay && s===n && n===NQ && q.img && sec==='btc' ? '<div id="privbox"></div>' : ''}${scoreboard(sec)}
+  <div class="stack"><button class="ig" id="ig">${esc(t('shareScoreStory'))}</button>
+  <button class="sec" id="mk">✏️ ${mineToPlay?th('myTurn',{other:OT()}):th('makeAnother',{other:OT()})}</button><button class="sec" id="hm">${esc(t('scoreboardBtn'))}</button></div>`;
+  status(); bindStory(); $('ig').onclick=()=>storyFor(id); $('mk').onclick=()=>{ V={}; go('#/create/'+sec); }; $('hm').onclick=()=>go('#/s/'+sec);
+  if(mineToPlay && s===n && n===NQ && q.img && sec==='btc') privImage(id);   // perfect score only; below that nothing about an image is rendered anywhere
 }
 
+/* ---------------- Information (disclaimer) ---------------- */
+function showInfo(){
+  const old = document.getElementById('infosheet'); if(old) old.remove();
+  const m = document.createElement('div'); m.className = 'modal'; m.id = 'infosheet';
+  m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h2>${esc(t('infoTitle'))}</h2><p class="sub">${esc(t('infoAbout'))}</p>
+    <h2 style="font-size:16px">🔒 ${esc(t('infoPrivTitle'))}</h2><p class="sub" id="disclaimer">${esc(t('infoDisclaimer'))}</p>
+    <button class="sec" id="infoclose">${esc(t('close'))}</button></div>`;
+  document.body.appendChild(m);
+  m.querySelector('#infoclose').onclick = () => m.remove();
+  m.onclick = e => { if(e.target===m) m.remove(); };
+}
+window.addEventListener('qyz-lang', () => {
+  const m = $('pair') && $('me') ? {me:$('me').value, other:$('other').value} : null; if(m) PD = m;
+  if(document.getElementById('infosheet')) showInfo();
+  route(true);
+});
+{ const b = document.getElementById('infobtn'); if(b) b.onclick = showInfo; }
+
 /* ---------------- Instagram story image (1080×1920, drawn in the browser) ---------------- */
-function wrap(x, text, maxW){ const words = text.split(' '), lines=[]; let cur='';
-  for(const w of words){ const t = cur?cur+' '+w:w; if(x.measureText(t).width>maxW && cur){ lines.push(cur); cur=w; } else cur=t; }
+function wrap(x, text, maxW){ const sp = text.includes(' '), words = sp ? text.split(' ') : Array.from(text), lines=[]; let cur='';
+  for(const w of words){ const tt = cur?(sp?cur+' '+w:cur+w):w; if(x.measureText(tt).width>maxW && cur){ lines.push(cur); cur=w; } else cur=tt; }
   if(cur) lines.push(cur); return lines; }
 function heart(x, cx, cy, s, col){ x.save(); x.translate(cx,cy); x.scale(s/32,s/32); x.fillStyle=col; x.beginPath();
   x.moveTo(0,10); x.bezierCurveTo(-30,-12,-14,-34,0,-18); x.bezierCurveTo(14,-34,30,-12,0,10); x.fill(); x.restore(); }
 async function storyImage(o){
-  const c = document.createElement('canvas'); c.width=1080; c.height=1920; const x = c.getContext('2d');
+  const c = document.createElement('canvas'); c.width=1080; c.height=1920; const x = c.getContext('2d'); x.direction = document.documentElement.dir==='rtl' ? 'rtl' : 'ltr';
   const F = 'system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif';
   const g = x.createLinearGradient(0,0,1080,1920); g.addColorStop(0,'#1b1033'); g.addColorStop(.55,'#4a1d6e'); g.addColorStop(1,'#ff5fa2'); x.fillStyle=g; x.fillRect(0,0,1080,1920);
   [[140,260,70,'#ff5fa255'],[930,380,110,'#5fb4ff44'],[880,1640,90,'#ffffff33'],[170,1560,120,'#ff5fa244'],[560,1800,60,'#ffffff22']].forEach(h=>heart(x,...h));
@@ -357,33 +665,33 @@ async function storyImage(o){
   x.beginPath(); x.moveTo(742,188); x.lineTo(716,192); x.lineTo(736,214); x.closePath(); x.fill();
   x.restore();
   x.fillStyle='#ffffff24'; x.beginPath(); if(x.roundRect) x.roundRect(90,380,900,1180,60); else x.rect(90,380,900,1180); x.fill(); x.strokeStyle='#ffffff40'; x.lineWidth=3; x.stroke();
-  x.fillStyle='#d9cdf7'; x.font=`600 44px ${F}`; x.fillText(o.kind==='score' ? `${o.to} took ${o.by}'s quiz` : `${o.by} made a quiz for ${o.to}`, 540, 500);
+  x.fillStyle='#d9cdf7'; x.font=`600 44px ${F}`; x.fillText(o.kind==='score' ? t('storyTook',{to:o.to,by:o.by}) : t('storyMade',{to:o.to,by:o.by}), 540, 500);
   x.fillStyle='#fff'; x.font=`800 76px ${F}`; let y = 640;
   wrap(x, `“${o.title}”`, 800).slice(0,4).forEach(l=>{ x.fillText(l, 540, y); y+=92; });
   if(o.kind==='score'){
     x.font=`900 300px ${F}`; const sg = x.createLinearGradient(300,0,780,0); sg.addColorStop(0,'#ff8cc0'); sg.addColorStop(1,'#8fd0ff'); x.fillStyle=sg;
     x.fillText(`${o.score}/${o.total}`, 540, y+290);
-    x.fillStyle='#fff'; x.font=`700 60px ${F}`; x.fillText(`${o.score} out of ${o.total}`, 540, y+400);
-    x.fillStyle='#d9cdf7'; x.font=`500 44px ${F}`; x.fillText(o.score===o.total?'Perfect score!':o.score>=o.total/2?'Not bad at all!':'Room to improve…', 540, y+480);
+    x.fillStyle='#fff'; x.font=`700 60px ${F}`; x.fillText(outOf(o.score,o.total), 540, y+400);
+    x.fillStyle='#d9cdf7'; x.font=`500 44px ${F}`; x.fillText(o.score===o.total?t('perfect'):o.score>=o.total/2?t('notBad'):t('improve'), 540, y+480);
   } else {
     x.font=`900 220px ${F}`; x.fillStyle='#ff8cc0'; x.fillText(`${o.total}`, 540, y+250);
-    x.fillStyle='#fff'; x.font=`700 60px ${F}`; x.fillText('questions', 540, y+340);
-    x.fillStyle='#d9cdf7'; x.font=`500 46px ${F}`; x.fillText(o.done!=null ? `${o.to} scored ${o.done} out of ${o.total}` : `Can ${o.to} get 10 out of 10?`, 540, y+440);
+    x.fillStyle='#fff'; x.font=`700 60px ${F}`; x.fillText(t('questionsWord'), 540, y+340);
+    x.fillStyle='#d9cdf7'; x.font=`500 46px ${F}`; x.fillText(o.done!=null ? t('storyScored',{to:o.to,s:o.done,n:o.total}) : t('canGet',{to:o.to,n:o.total}), 540, y+440);
   }
   if(o.totals){ x.strokeStyle='#ffffff40'; x.lineWidth=3; x.beginPath(); x.moveTo(190,1400); x.lineTo(890,1400); x.stroke();
-    x.fillStyle='#d9cdf7'; x.font=`600 40px ${F}`; x.fillText('RUNNING SCORE', 540, 1462);
+    x.fillStyle='#d9cdf7'; x.font=`600 40px ${F}`; x.fillText(t('runningScore'), 540, 1462);
     x.font=`800 58px ${F}`; x.fillStyle='#ffe0ef'; x.fillText(`${o.totals[0][0]} ${o.totals[0][1]}  ·  ${o.totals[1][0]} ${o.totals[1][1]}`, 540, 1530); }
-  x.fillStyle='#ffffffcc'; x.font=`600 40px ${F}`; x.fillText('Can you beat that? 💘', 540, 1720);
+  x.fillStyle='#ffffffcc'; x.font=`600 40px ${F}`; x.fillText(t('canBeat'), 540, 1720);
   return {canvas:c, blob: await new Promise(r=>c.toBlob(r,'image/png'))};
 }
 async function storyFor(id){
-  const q = R['qm:q:'+id]; if(!q) return; const s = SC[id], T = totals();
+  const q = R['qm:q:'+id]; if(!q) return; const s = SC[id], T = totals(secOf(q));
   const o = {kind: s!=null?'score':'quiz', title:q.title, by:nameOf(q.bySlot), to:nameOf(q.toSlot), score:s, total:q.qs.length,
     totals:[[nameOf('a'),T.a.pts],[nameOf('b'),T.b.pts]]};
   const {canvas, blob} = await storyImage(o);
   window.__lastStory = canvas;                        // for testing
   const file = new File([blob], `quizme-${o.kind}-${id}.png`, {type:'image/png'});
-  const text = o.kind==='score' ? `${o.to} scored ${o.score} out of ${o.total} on ${o.by}'s quiz “${o.title}” 💘` : `${o.by} made ${o.to} a 10-question quiz: “${o.title}” 💘`;
+  const text = o.kind==='score' ? t('shareTextScore',{to:o.to,s:o.score,n:o.total,by:o.by,title:o.title}) : t('shareTextQuiz',{by:o.by,to:o.to,n:o.total,title:o.title});
   const url = SHARE_URL;   // short link, same wherever the quiz is opened
   let can=false; try{ can = !!(navigator.canShare && navigator.canShare({files:[file]})); }catch{}
   if(can){
@@ -394,15 +702,15 @@ async function storyFor(id){
 }
 function fallbackSheet(blob, name, text, url){
   const u = URL.createObjectURL(blob), m = document.createElement('div'); m.className='modal'; m.id='storysheet';
-  m.innerHTML = `<div class="sheet"><h2 class="center">Share to Instagram</h2><img id="storyimg" src="${u}" alt="Story image">
-    <div class="stack"><a class="btn" id="dl" href="${u}" download="${esc(name)}">⬇️ Save image</a>
-    <button class="sec" id="lt">🔗 Share the text instead</button><button class="sec" id="cl">Close</button></div>
-    <p class="fine">Websites can't post straight into Instagram Stories. Save the image (or long-press it → Save to Photos), then open Instagram → Your story → pick it from your camera roll.</p></div>`;
+  m.innerHTML = `<div class="sheet"><h2 class="center">${esc(t('igSheetTitle'))}</h2><img id="storyimg" src="${u}" alt="${esc(t('storyAlt'))}">
+    <div class="stack"><a class="btn" id="dl" href="${u}" download="${esc(name)}">${esc(t('saveImg'))}</a>
+    <button class="sec" id="lt">${esc(t('shareTextInstead'))}</button><button class="sec" id="cl">${esc(t('close'))}</button></div>
+    <p class="fine">${esc(t('igFine'))}</p></div>`;
   document.body.appendChild(m);
   m.querySelector('#cl').onclick = () => { m.remove(); URL.revokeObjectURL(u); };
   m.querySelector('#lt').onclick = async () => {
     if(navigator.share){ try{ await navigator.share({title:'QYZ4U ♥', text, url}); return; }catch(e){ if(e.name==='AbortError') return; } }
-    try{ await navigator.clipboard.writeText(`${text} ${url}`); toast('Copied – paste it anywhere'); }catch{ prompt('Copy this:', `${text} ${url}`); }
+    try{ await navigator.clipboard.writeText(`${text} ${url}`); toast(t('copied')); }catch{ prompt(t('copyPrompt'), `${text} ${url}`); }
   };
 }
 
@@ -410,13 +718,19 @@ function fallbackSheet(blob, name, text, url){
 async function route(soft){
   const h = location.hash.replace(/^#/,'') || '/';
   if(!soft) window.scrollTo(0,0);
+  if(IMG && h!=='/round/'+IMG.id) clearImage();
+  if(PZ && h!=='/puz/play/'+PZ.id) clearPuzzle();       // leaving the results screen removes the private image from memory and DOM
   if(!P || !P.me || !P.other) return pairView();
-  if(!K){ $app.innerHTML = `<p class="sub">Pairing…</p>`; await enterPair(); }
+  if(!K){ $app.innerHTML = `<p class="sub">${esc(t('pairing'))}</p>`; await enterPair(); }
   if(h.startsWith('/play/')) return play(h.slice(6));
   if(h.startsWith('/round/')) return round(h.slice(7));
   if(h.startsWith('/sent/')) return sent(h.slice(6));
-  if(h==='/create') return create();
-  home();
+  if(h.startsWith('/s/')){ const x = h.slice(3); if(x==='puz') return puzHome(); if(SECS[x]) return sectionHome(x); }
+  if(h.startsWith('/create/') && SECS[h.slice(8)]) return create(h.slice(8));
+  if(h==='/create') return create('main');
+  if(h==='/puz/new') return puzNew();
+  if(h.startsWith('/puz/play/')) return puzPlay(h.slice(10));
+  menu();
 }
 window.addEventListener('hashchange', ()=>route());
 route();
