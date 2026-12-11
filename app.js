@@ -66,7 +66,8 @@ const Sync = { socks:{}, live:{}, have:{}, retry:{}, acks:{},
       if(!K || K.pk!==pk) return;
       if(d[0]==='EVENT' && d[2]) { const ev=d[2], dt=(ev.tags.find(t=>t[0]==='d')||[])[1]; if(dt) this.have[u].set(dt, ev.created_at); ingest(ev); }
       else if(d[0]==='EOSE'){ this.live[u]=true; status();
-        for(const [dt,ev] of Object.entries(C.ev)) if((this.have[u].get(dt)||0) < ev.created_at) w.send(JSON.stringify(['EVENT',ev])); }   // self-heal
+        for(const [dt,ev] of Object.entries(C.ev)) if((this.have[u].get(dt)||0) < ev.created_at) w.send(JSON.stringify(['EVENT',ev]));   // self-heal
+        for(const ev of Object.values(C.del||{})) w.send(JSON.stringify(['EVENT',ev])); }   // resend sender deletion requests
       else if(d[0]==='OK'){ (this.acks[d[1]] = this.acks[d[1]]||new Set()); if(d[2]) this.acks[d[1]].add(u); status(); if(VIEW.onAck) VIEW.onAck(); } };
     w.onclose = () => { this.live[u]=false; status(); this.later(u); };
     w.onerror = () => {};
@@ -224,9 +225,9 @@ function sectionHome(sec){
   ${scoreboard(sec)}
   <div class="stack"><button id="mk">${th('makeQuiz',{other:ot})}</button></div>
   ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('yourQuizzes'))}</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id];
-     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(t('privAttached'))}</div>`:''}</div><button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`; }).join('')}</div>`:''}
+     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(imgDeleted(q.id)?t('imgDeleted'):t('privAttached'))}</div>${senderDeleteBtn(q.id,q.bySlot)}`:''}</div><button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`; }).join('')}</div>`:''}
   <p class="sub center" style="margin-top:16px;font-size:13px">${esc(t('freshLeft',{left,total:bank.length}))}</p>`;
-  status(); bindStory();
+  status(); bindStory(); bindSenderDelete(()=>route(true));
   $('mk').onclick = () => { V = {}; go('#/create/'+sec); };
   $app.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>go('#/play/'+b.dataset.play));
 }
@@ -401,9 +402,9 @@ function puzHome(){
   <div class="card"><div class="flag" style="margin:0">${th('puzIntro',{other:ot})}</div></div>
   ${incoming.map(z=>`<div class="card todo"><div class="t">${th('puzIncoming',{by:nameOf(z.bySlot)})}</div><div style="margin-top:10px"><button data-pz="${z.id}">${esc(t('puzSolve'))}</button></div></div>`).join('')}
   <div class="stack"><button id="pznew">${th('puzMake',{other:ot})}</button></div>
-  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(t('privAttached'))}</div><div class="s">${stat(z)}</div></div></div>`).join('')}</div>`:''}
+  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(imgDeleted(z.id)?t('imgDeleted'):t('privAttached'))}</div><div class="s">${stat(z)}</div>${senderDeleteBtn(z.id,z.bySlot)}</div></div>`).join('')}</div>`:''}
   <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
-  status();
+  status(); bindSenderDelete(()=>route(true));
   $('pznew').onclick = () => { V = {}; go('#/puz/new'); };
   $app.querySelectorAll('[data-pz]').forEach(b=>b.onclick=()=>go('#/puz/play/'+b.dataset.pz));
 }
@@ -528,11 +529,11 @@ function sent(id){
   const savedTxt = n => t('saved',{n});
   $app.innerHTML = `${head(sec)}<h1 class="center" style="margin-top:20px">${esc(t('sentTitle'))}</h1>
   <p class="sub center">${th('sentBody',{title:q.title,other:OT()})}</p>
-  ${q.img?`<p class="flag center" data-priv="1">${esc(t('privAttached'))}</p>`:''}
+  ${q.img?`<p class="flag center" data-priv="1">${esc(imgDeleted(q.id)?t('imgDeleted'):t('privAttached'))}</p>${q.bySlot===K.mySlot?`<p class="center">${senderDeleteBtn(q.id,q.bySlot)}</p>`:''}`:''}
   <p class="flag center" id="saved">${acks?esc(savedTxt(acks)):esc(t('saving'))}</p>
   <div class="stack"><button class="ig" id="ig">${esc(t('shareStory'))}</button><button class="sec" id="hm">${esc(t('backScore'))}</button></div>`;
   VIEW.onAck = () => { const n=(Sync.acks[ev.id]||new Set()).size, el=$('saved'); if(el && n) el.textContent=savedTxt(n); };
-  status(); $('ig').onclick = () => storyFor(id); $('hm').onclick = () => go('#/s/'+sec);
+  status(); bindSenderDelete(()=>sent(id)); $('ig').onclick = () => storyFor(id); $('hm').onclick = () => go('#/s/'+sec);
 }
 
 /* --- play --- */
@@ -616,6 +617,38 @@ async function consumeImage(id){
   const s = seenImg(); s.add(id); try{ localStorage.setItem(SEEN, JSON.stringify([...s])); }catch{}
   delete R['qm:i:'+id];
   await publish('qm:i:'+id, {t:'imgx', id, at:Date.now()});   // tiny tombstone replaces the encrypted image in the local cache and on the relays
+}
+
+/* sender delete: the person who sent a private picture can remove it from the relays at any time, before or after the partner has viewed it.
+   1) the same tombstone replacement consumeImage uses, 2) a kind-5 deletion request naming the picture record, sent to every relay. */
+const DELK = 'qmn.imgdel';
+const deletedImg = () => { try{ return new Set(JSON.parse(localStorage.getItem(DELK))||[]); }catch{ return new Set(); } };
+function imgDeleted(id){ if(deletedImg().has(id)) return true; const r = R['qm:i:'+id]; return !!(r && r.t==='imgx' && r.by==='sender'); }
+async function senderDeleteImage(id){
+  const dt = 'qm:i:'+id, prev = C.ev[dt];
+  const s = deletedImg(); s.add(id); try{ localStorage.setItem(DELK, JSON.stringify([...s])); }catch{}
+  const seen = seenImg(); seen.add(id); try{ localStorage.setItem(SEEN, JSON.stringify([...seen])); }catch{}
+  delete R[dt];
+  const created_at = Math.max(now(), ((prev||{}).created_at||0)+1);
+  const stub = NostrLite.finalizeEvent({kind:KIND, created_at: created_at + 1, tags:[['d',dt]], content: await encJSON({t:'imgx', id, at:Date.now(), by:'sender'})}, K.sk);
+  C.ev[dt] = stub; R[dt] = {t:'imgx', id, by:'sender'};
+  const tags = [['a', `${KIND}:${K.pk}:${dt}`], ['k', String(KIND)]];
+  if(prev && prev.id && isImgEv(prev)) tags.unshift(['e', prev.id]);
+  const del = NostrLite.finalizeEvent({kind:5, created_at, tags, content:'deleted by sender'}, K.sk);
+  C.del = C.del || {}; C.del[dt] = del;   // kept so relays that were offline get the request when they reconnect
+  saveC(); Sync.send(stub); Sync.send(del);
+  clearImage(); clearPuzzle();
+}
+function senderDeleteBtn(id, bySlot){
+  if(bySlot!==K.mySlot) return '';
+  if(imgDeleted(id)) return '';
+  return `<div style="margin-top:6px"><button class="small sec" data-delimg="${id}">${esc(t('imgDelete'))}</button></div>`;
+}
+function bindSenderDelete(redraw){
+  $app.querySelectorAll('[data-delimg]').forEach(b=>b.onclick=async()=>{
+    if(!confirm(t('imgDeleteConfirm'))) return;
+    b.disabled = true; await senderDeleteImage(b.dataset.delimg); toast(t('imgDeleted')); redraw();
+  });
 }
 ['pagehide','beforeunload'].forEach(e=>window.addEventListener(e, ()=>{ clearImage(); clearPuzzle(); }));
 document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ clearImage(); clearPuzzle(); } else if(K && /^#?\/(round|puz\/play)\//.test(location.hash.replace(/^#/,'')||'')) route(true); });

@@ -27,7 +27,7 @@ en:{ name:'English', dir:'ltr', s:{
   madeYouQuiz:'🎯 {by} made you a quiz!', nQuestions_one:'{n} question', nQuestions_other:'{n} questions', answeredSuffix:' · {k} answered',
   carryOn:'Carry on', playNow:'Play now', makeQuiz:'✏️ Make a quiz for {other}', yourQuizzes:'Your quizzes',
   theyGot:'{who} got {score}', answering:'{who} is answering ({k}/{n})', waitingFor:'Waiting for {who}', shareIG:'Share to Instagram',
-  freshLeft:'{left} of {total} bank questions still fresh', switchNames:'switch names', privAttached:'🔒 Private image attached',
+  freshLeft:'{left} of {total} bank questions still fresh', switchNames:'switch names', privAttached:'🔒 Private image attached', imgDelete:'Delete private image', imgDeleteConfirm:'Delete this private image from the servers now? Your partner will no longer be able to see it.', imgDeleted:'Private image deleted',
   outOf:'{s} out of {t}', sbOutOf:'out of {t} · ', rounds_one:'{n} round', rounds_other:'{n} rounds',
   roundRow:"Round {i}: {to} on {by}'s quiz", winning:'{who} is winning by {d} 🏆', allSquare:'All square 🤝', noRounds:'No rounds yet – make the first quiz!',
   tagPlayful:'😜 playful', tagRomantic:'💕 romantic', mixPlayful:'😜 Playful', mixBalanced:'⚖️ Half & half', mixRomantic:'💕 Romantic',
