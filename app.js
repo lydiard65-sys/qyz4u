@@ -261,13 +261,17 @@ function menu(){
   const tiles = [['main','💞',t('secMain'),t('menuMainDesc'),pend('main')], ['btc','🎭','Behind the Curtain',t('menuBtcDesc'),pend('btc')],
                  ['puz','🧩',t('secPuz'),t('menuPuzDesc'),pz], ['fun','😂',t('secFun'),t('menuFunDesc'),pend('fun')]];
   $app.innerHTML = `${head()}
-  <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div><div style="margin-top:10px"><a class="btn sec" href="#/code" id="showcode">🔑 ${esc(t('codeShowBtn',{code:showCode(P.code)}))}</a></div>`}</div>
+  <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div><div class="big" id="menucode">${esc(showCode(P.code))}</div><div class="row"><button id="codecopy">${esc(t('copyCode'))}</button><a class="btn sec" href="#/code" id="showcode">${esc(t('codeQrBtn'))}</a></div>`}</div>
   <h2 id="screen-menu">${esc(t('menuTitle'))}</h2>
   ${tiles.map(([k,ic,nm,ds,n])=>`<button class="tile" data-sec="${k}" id="tile-${k}"><span class="ti">${ic}</span><span class="tx"><b>${esc(nm)}</b><small>${esc(ds)}</small></span>${n?`<span class="badge">${esc(t('pendingBadge',{n}))}</span>`:''}</button>`).join('')}
   <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#/code" id="code-link">🔑 ${esc(t('codeLink'))}</a> · <a href="#/safety" id="safety-link">🚩 ${esc(t('safetyLink'))}</a> · <a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
   status();
   $app.querySelectorAll('[data-sec]').forEach(b=>b.onclick=()=>go('#/s/'+b.dataset.sec));
   $('sw').onclick = e => { e.preventDefault(); unpair(); };
+  if($('codecopy')) $('codecopy').onclick = async () => {
+    const code = showCode(P.code);
+    try{ await navigator.clipboard.writeText(code); toast(t('copied')); }catch{ prompt(t('copyPrompt'), code); }
+  };
 }
 
 function sectionHome(sec){
@@ -283,12 +287,35 @@ function sectionHome(sec){
   ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">${th('madeYouQuiz',{by:nameOf(q.bySlot)})}</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${t('nQuestions',{n:q.qs.length})}${p&&p.picks.length?t('answeredSuffix',{k:p.picks.length}):''}</div><button data-play="${q.id}">${esc(p&&p.picks.length?t('carryOn'):t('playNow'))} →</button><div style="margin-top:8px">${reportBtn('quiz',q.id)}</div></div>`; }).join('')}
   ${scoreboard(sec)}
   <div class="stack"><button id="mk">${th('makeQuiz',{other:ot})}</button></div>
-  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('yourQuizzes'))}</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id];
-     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(imgDeleted(q.id)?t('imgDeleted'):t('privAttached'))}</div>${senderDeleteBtn(q.id,q.bySlot)}`:''}</div><button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`; }).join('')}</div>`:''}
+  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('yourQuizzes'))}</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id], done=quizDone(q);
+     return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(imgDeleted(q.id)?t('imgDeleted'):t('privAttached'))}</div>${senderDeleteBtn(q.id,q.bySlot)}`:''}</div><div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">${done?'':`<button class="small" data-made="${q.id}">${esc(t('readMine'))}</button>`}<button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div></div>`; }).join('')}</div>`:''}
   <p class="sub center" style="margin-top:16px;font-size:13px">${esc(t('freshLeft',{left,total:bank.length}))}</p>`;
   status(); bindStory(); bindSenderDelete(()=>route(true)); bindReport();
   $('mk').onclick = () => { V = {}; go('#/create/'+sec); };
   $app.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>go('#/play/'+b.dataset.play));
+  $app.querySelectorAll('[data-made]').forEach(b=>b.onclick=()=>go('#/made/'+b.dataset.made));
+}
+/* The partner has finished when their play record is closed (fin) or the score has been counted. */
+const quizDone = q => !!((playOf(q.id)||{}).fin) || SC[q.id]!=null;
+async function madeQuiz(id){
+  const q = R['qm:q:'+id]; if(!q || q.bySlot!==K.mySlot) return go(q ? '#/s/'+secOf(q) : '#/');
+  const sec = secOf(q), ot = OT();
+  VIEW = {passive:true};
+  if(quizDone(q)){
+    const s = SC[q.id];
+    $app.innerHTML = `${head(sec)}<h1 id="senderclosed">“${esc(q.title)}”</h1>
+      <div class="card"><p class="sub" style="margin:0">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):th('senderClosed',{who:ot})}</p></div>
+      <button class="sec" id="bk">${esc(t('back'))}</button>`;
+    status(); $('bk').onclick = () => go('#/s/'+sec); return;
+  }
+  let ans = []; try{ ans = await answersOf(q); }catch{}
+  if(!R['qm:q:'+id] || quizDone(q) || location.hash!=='#/made/'+id) return;
+  $app.innerHTML = `${head(sec)}<h1>${esc(q.title)}</h1><p class="sub">${esc(t('yourQuizRead'))}</p>
+    <div id="myqs">${q.qs.map((x,i)=>`<div class="qbox"><div class="n"><span>${esc(t('questionN',{i:i+1}))}</span></div>
+      <div class="qtext" style="font-size:18px">${esc(x.t)}</div>
+      ${x.o.map((o,j)=>`<div class="opt ${j===ans[i]?'ok':''}" style="padding:12px 14px;border-radius:14px">${j===ans[i]?'✓ ':''}${esc(o)}</div>`).join('')}</div>`).join('')}</div>
+    <button class="sec" id="bk">${esc(t('back'))}</button>`;
+  status(); $('bk').onclick = () => go('#/s/'+sec);
 }
 
 /* --- create --- */
@@ -535,11 +562,62 @@ function puzHome(){
   <div class="card"><div class="flag" style="margin:0">${th('puzIntro',{other:ot})}</div></div>
   ${incoming.map(z=>`<div class="card todo"><div class="t">${th('puzIncoming',{by:nameOf(z.bySlot)})}</div><div style="margin-top:10px"><button data-pz="${z.id}">${esc(t('puzSolve'))}</button></div><div style="margin-top:8px">${reportBtn('puzzle',z.id)}</div></div>`).join('')}
   <div class="stack"><button id="pznew">${th('puzMake',{other:ot})}</button></div>
-  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(imgDeleted(z.id)?t('imgDeleted'):t('privAttached'))}</div><div class="s">${stat(z)}</div>${senderDeleteBtn(z.id,z.bySlot)}</div></div>`).join('')}</div>`:''}
+  ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(imgDeleted(z.id)?t('imgDeleted'):t('privAttached'))}</div><div class="s">${stat(z)}</div>${senderDeleteBtn(z.id,z.bySlot)}</div>${puzDone(z)||imgDeleted(z.id)?'':`<button class="small" data-mypz="${z.id}">${esc(t('viewPic'))}</button>`}</div>`).join('')}</div>`:''}
   <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
   status(); bindSenderDelete(()=>route(true)); bindReport();
   $('pznew').onclick = () => { V = {}; go('#/puz/new'); };
   $app.querySelectorAll('[data-pz]').forEach(b=>b.onclick=()=>go('#/puz/play/'+b.dataset.pz));
+  $app.querySelectorAll('[data-mypz]').forEach(b=>b.onclick=()=>go('#/puz/mine/'+b.dataset.mypz));
+}
+/* Partner finished the puzzle when their result says solved. Leaving early is not finished. */
+const puzDone = z => (R['qm:zp:'+z.id]||{}).st==='solved';
+let MINEBUSY = null;
+async function puzMine(id){
+  const z = R['qm:z:'+id]; if(!z || z.bySlot!==K.mySlot) return go('#/s/puz');
+  VIEW = {passive:true};
+  const back = () => { const b=$('bk'); if(b) b.onclick = () => go('#/s/puz'); };
+  if(puzDone(z)){
+    clearImage();
+    const p = R['qm:zp:'+z.id];
+    $app.innerHTML = `${head('puz')}<h1 id="senderclosed">${esc(t('puzYours'))}</h1>
+      <div class="card"><p class="sub" style="margin:0">${th('puzStatusSolved',{who:OT(),moves:p.moves,time:fmtTime(p.ms)})}</p><p class="sub" style="margin:8px 0 0">${th('senderClosed',{who:OT()})}</p></div>
+      <button class="sec" id="bk">${esc(t('back'))}</button>`;
+    status(); back(); return;
+  }
+  if(imgDeleted(id)){
+    clearImage();
+    $app.innerHTML = `${head('puz')}<div class="flag center" id="pzgone">${esc(t('imgDeleted'))}</div><button class="sec" id="bk">${esc(t('back'))}</button>`;
+    status(); back(); return;
+  }
+  $app.innerHTML = `${head('puz')}<h1>${esc(t('viewPic'))}</h1><div id="privbox"></div>
+    <p class="center">${senderDeleteBtn(id, z.bySlot)}</p><button class="sec" id="bk">${esc(t('back'))}</button>`;
+  status(); bindSenderDelete(()=>route(true)); back();
+  const box = $('privbox'); if(!box) return;
+  const ev = C.ev['qm:i:'+id];
+  if(!ev || !isImgEv(ev)){ box.innerHTML = `<div class="flag center" id="privgone">${esc(t('puzCleared'))}</div>`; return; }
+  if(IMG && IMG.id===id) return drawMinePic();
+  if(MINEBUSY===id) return;
+  MINEBUSY = id;
+  try{
+    const u = unb64(ev.content), key = await imgKey(id);
+    const bytes = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:u.slice(0,12)}, key, u.slice(12)));
+    let bmp; try{ bmp = await createImageBitmap(new Blob([bytes],{type:'image/jpeg'})); } finally { bytes.fill(0); u.fill(0); }
+    if(location.hash!=='#/puz/mine/'+id || document.hidden || puzDone(R['qm:z:'+id]||{}) || imgDeleted(id)){ bmp.close(); return; }
+    IMG = {id, bmp};          // sender preview only: do not consume the picture, so the partner can still solve it
+    drawMinePic();
+  }catch(e){ if($('privbox')) $('privbox').innerHTML = ''; }
+  finally{ if(MINEBUSY===id) MINEBUSY = null; }
+}
+function drawMinePic(){
+  const box = $('privbox'); if(!box || !IMG) return;
+  box.innerHTML = '';
+  const c = document.createElement('canvas'); c.className = 'priv'; c.id = 'minepic';
+  c.width = IMG.bmp.width; c.height = IMG.bmp.height;
+  c.getContext('2d').drawImage(IMG.bmp, 0, 0);
+  jigGuards(c);
+  box.appendChild(c);
+  const note = document.createElement('p'); note.className = 'fine'; note.dataset.disclaimer = '1'; note.textContent = t('infoDisclaimer');
+  box.appendChild(note);
 }
 function puzNew(){
   VIEW = {};
@@ -883,7 +961,7 @@ function bindSenderDelete(redraw){
   });
 }
 ['pagehide','beforeunload'].forEach(e=>window.addEventListener(e, ()=>{ clearImage(); clearPuzzle(); }));
-document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ clearImage(); clearPuzzle(); } else if(K && /^#?\/(round|puz\/play)\//.test(location.hash.replace(/^#/,'')||'')) route(true); });
+document.addEventListener('visibilitychange', ()=>{ if(document.hidden){ clearImage(); clearPuzzle(); } else if(K && /^#?\/(round|puz\/play|puz\/mine)\//.test(location.hash.replace(/^#/,'')||'')) route(true); });
 
 function round(id){
   const q = R['qm:q:'+id]; if(!q) return go('#/'); const sec = secOf(q);
@@ -1235,7 +1313,7 @@ function plansPage(){
 async function route(soft){
   const h = location.hash.replace(/^#/,'') || '/';
   if(!soft){ window.scrollTo(0,0); ['infosheet','reportsheet'].forEach(x=>{ const el=document.getElementById(x); if(el) el.remove(); }); }
-  if(IMG && h!=='/round/'+IMG.id) clearImage();
+  if(IMG && h!=='/round/'+IMG.id && h!=='/puz/mine/'+IMG.id) clearImage();
   if(PZ && h!=='/puz/play/'+PZ.id) clearPuzzle();       // leaving the results screen removes the private image from memory and DOM
   if(h==='/privacy') return legalPage('privacy','privacyTitle',PRIVACY);
   if(h==='/terms') return legalPage('terms','termsTitle',TERMS);
@@ -1271,7 +1349,9 @@ async function route(soft){
   if(h.startsWith('/create/') && SECS[h.slice(8)]) return create(h.slice(8));
   if(h==='/create') return create('main');
   if(h==='/puz/new') return puzNew();
+  if(h.startsWith('/puz/mine/')) return puzMine(h.slice(10));
   if(h.startsWith('/puz/play/')) return puzPlay(h.slice(10));
+  if(h.startsWith('/made/')) return madeQuiz(h.slice(6));
   menu();
 }
 window.addEventListener('hashchange', ()=>route());
