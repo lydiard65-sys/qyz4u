@@ -750,7 +750,7 @@ function showInfo(){
   const m = document.createElement('div'); m.className = 'modal'; m.id = 'infosheet';
   m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h2>${esc(t('infoTitle'))}</h2><p class="sub">${esc(t('infoAbout'))}</p>
     <h2 style="font-size:16px">🔒 ${esc(t('infoPrivTitle'))}</h2><p class="sub" id="disclaimer">${esc(t('infoDisclaimer'))}</p>
-    <p class="fine"><a href="#/plans">${esc(t('navPlans'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a> · <a href="#/terms">${esc(t('navTerms'))}</a></p>
+    <p class="fine"><a href="#/plans">${esc(t('navPlans'))}</a> · <a href="#/unlock">${esc(t('unlockHave'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a> · <a href="#/terms">${esc(t('navTerms'))}</a></p>
     <button class="sec" id="infoclose">${esc(t('close'))}</button></div>`;
   document.body.appendChild(m);
   m.querySelector('#infoclose').onclick = () => m.remove();
@@ -924,6 +924,29 @@ const TERMS = [
   ['h','termsStopH'],['p','termsStop'],
   ['h','termsChangeH'],['p','termsChange']
 ];
+/* ---------------- unlock code (couple pass) ---------------- */
+function unlockView(prefill){
+  VIEW = {};
+  const U = window.QYZ_UNLOCK, e = U && U.get();
+  const st = e ? `<div class="card" id="unlock-status"><span class="pill">${esc(t('unlockedBadge'))}</span>
+      <h2 style="margin-top:8px">${esc(t('unlockedTitle'))}</h2><p class="sub" style="margin:0">${esc(t('unlockedBody',{date:new Date(e.at).toLocaleDateString()}))}</p>
+      ${e.test?`<p class="notice" id="unlock-test">${esc(t('unlockedTest'))}</p>`:''}</div>` : '';
+  $app.innerHTML = `<div id="screen-unlock">${publicBar()}<h1>${esc(t('unlockTitle'))}</h1>${st}
+    <div class="card"><p class="sub" style="margin-top:0">${esc(t('unlockLead'))}</p>
+      <label for="ucode">${esc(t('unlockLabel'))}</label><input id="ucode" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="QYZ-XXXX-XXXX-XXXX-XXXX" maxlength="40" value="${esc(prefill||'')}">
+      <div class="flag" id="uerr"></div><div style="margin-top:12px"><button id="ugo">${esc(t('unlockBtn'))}</button></div></div>
+    <p class="fine">${esc(t('unlockFine'))}</p></div>`;
+  $('ugo').onclick = async () => {
+    if(!U){ $('uerr').textContent = t('unlockErrUnknown'); return; }
+    $('ugo').disabled = true; $('uerr').className = 'flag'; $('uerr').textContent = t('unlockChecking');
+    const r = await U.redeem($('ucode').value);
+    $('ugo').disabled = false;
+    if(!r.ok){ $('uerr').className = 'flag bad'; $('uerr').textContent = t(r.why==='format'?'unlockErrFormat':'unlockErrUnknown'); return; }
+    toast(t('unlockedToast')); unlockView();
+  };
+  $('ucode').onkeydown = ev => { if(ev.key==='Enter') $('ugo').click(); };
+}
+
 function plansPage(){
   VIEW = {};
   const paired = !!(P && P.me && P.other);
@@ -945,9 +968,11 @@ function plansPage(){
       <h2>${esc(t('planProName'))}</h2>
       <div class="price" id="plan-pass-price">${esc(t('planProPrice'))}</div>
       <p class="sub">${esc(t('planProUnit'))}</p>
+      ${window.QYZ_UNLOCK && QYZ_UNLOCK.unlocked() ? `<p><span class="pill" id="plan-unlocked">${esc(t('unlockedBadge'))}</span></p>` : ''}
       <ul>${lis(['planPro1','planPro2','planPro3'])}</ul>
       <button class="sec" id="planpay" disabled aria-describedby="plan-note">${esc(t('planProCta'))}</button>
       <p class="fine" id="plan-note">${esc(t('planProWhy'))}</p>
+      <p class="center"><a href="#/unlock" id="plan-unlock-link">${esc(t('unlockHave'))}</a></p>
     </section>
     <p class="fine" id="plan-foot">${esc(t('planFoot'))}</p></div>`;
   $('planstart').onclick = () => { if(paired) return go('#/'); go(adultOk() ? '#/pair' : '#/'); };
@@ -963,6 +988,7 @@ async function route(soft){
   if(h==='/terms') return legalPage('terms','termsTitle',TERMS);
   if(h==='/plans') return plansPage();
   if(h==='/age') return ageView();
+  if(h==='/unlock' || h.startsWith('/unlock/')) return unlockView(decodeURIComponent(h.slice(8)));
   const paired = !!(P && P.me && P.other);
   if(!paired){
     if(h==='/pair'){ if(!adultOk()){ location.hash = '#/'; return; } return pairView(); }
