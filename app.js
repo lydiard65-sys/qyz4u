@@ -428,9 +428,83 @@ function draw(){
   refresh();
 }
 
-/* ---------------- Virtual puzzle: one partner's picture cut into 24 shuffled pieces ----------------
-   Same privacy model as the Behind the Curtain image: encrypted with the pair key, view-once, never previewed to the sender,
-   pieces exist only on the receiver's results screen and are removed on finish / leaving / hiding the tab / unload. */
+/* ---------------- Virtual puzzle: one partner's picture cut into 24 interlocking jigsaw pieces ----------------
+   Same privacy model as the Behind the Curtain image: encrypted with the pair key, view-once, never previewed to the sender.
+   Piece canvases, the source buffer and any drag ghost exist only while the puzzle screen is open, and are wiped on finish-leave,
+   hiding the tab, unload, or sender delete. A piece snaps only into its own spot. */
+const JIG_PAD = 0.42, JIG_TRAY = 0.62, JIG_INSET = 3;
+let JIG = null;
+function jigRnd(){ return {s:Math.random()<0.5?1:-1, a:(Math.random()-0.5)*0.16, D:0.85+Math.random()*0.25, W:0.9+Math.random()*0.25}; }
+function jigEdges(cols, rows){
+  const h = []; for(let r=0;r<=rows;r++){ const row=[]; for(let c=0;c<cols;c++) row.push(jigRnd()); h.push(row); }
+  const v = []; for(let r=0;r<rows;r++){ const row=[]; for(let c=0;c<=cols;c++) row.push(jigRnd()); v.push(row); }
+  return {h, v};
+}
+function jigFlip(e){ return {s:-e.s, a:-e.a, D:e.D, W:e.W}; }
+const jigN = x => (Math.round(x*10)/10).toString();
+function jigEdge(x0, y0, dx, dy, L, e){
+  const nx = dy, ny = -dx, k = 0.5+e.a;
+  const P = (t,h) => { const tt = k+(t-0.5)*e.W, hh = h*e.D*e.s; return jigN(x0+dx*tt*L+nx*hh*L)+' '+jigN(y0+dy*tt*L+ny*hh*L); };
+  const raw = [[0.25,0,0.4,0.03,0.43,0.1],[0.45,0.16,0.33,0.18,0.36,0.26],[0.39,0.34,0.61,0.34,0.64,0.26],[0.67,0.18,0.55,0.16,0.57,0.1],[0.6,0.03,0.75,0,0.75,0]];
+  let out = '';
+  for(let i=0;i<raw.length;i++){ const q = raw[i], last = i===raw.length-1;
+    const end = last ? jigN(x0+dx*L)+' '+jigN(y0+dy*L) : P(q[4], q[5]);
+    out += ' C '+P(q[0],q[1])+', '+P(q[2],q[3])+', '+end; }
+  return out;
+}
+function jigPath(id, cols, rows, size, pad, ed){
+  const c = id%cols, r = Math.floor(id/cols), L = size, p = pad;
+  let d = 'M '+jigN(p)+' '+jigN(p);
+  d += r>0 ? jigEdge(p, p, 1, 0, L, ed.h[r][c]) : ' L '+jigN(p+L)+' '+jigN(p);
+  d += c<cols-1 ? jigEdge(p+L, p, 0, 1, L, ed.v[r][c+1]) : ' L '+jigN(p+L)+' '+jigN(p+L);
+  d += r<rows-1 ? jigEdge(p+L, p+L, -1, 0, L, jigFlip(ed.h[r+1][c])) : ' L '+jigN(p)+' '+jigN(p+L);
+  d += c>0 ? jigEdge(p, p+L, 0, -1, L, jigFlip(ed.v[r][c])) : ' L '+jigN(p)+' '+jigN(p);
+  return d+' Z';
+}
+function puzFit(z){
+  const avail = Math.min($app.clientWidth||360, 480);
+  const maxCell = Math.max(36, Math.floor((avail - JIG_INSET*2) / z.cols));
+  const budget = Math.max(320, (window.innerHeight||700) - 170);
+  const gap = 3;
+  const fits = c => {
+    const pad = Math.round(c*JIG_PAD), tray = Math.round((c+pad*2)*JIG_TRAY);
+    const per = Math.max(1, Math.floor((avail - 16 + gap) / (tray + gap)));
+    const trows = Math.ceil(24 / per);
+    return z.rows*c + JIG_INSET*2 + 36 + trows*tray + Math.max(0, trows-1)*gap + 16;
+  };
+  let cell = maxCell, floor = Math.max(36, Math.round(maxCell*0.82));
+  while(cell>floor && fits(cell)>budget) cell--;
+  const pad = Math.round(cell*JIG_PAD);
+  return {cell, pad, bw:cell*z.cols, bh:cell*z.rows, inset:JIG_INSET};
+}
+function wipeCanvas(c){
+  if(!c) return;
+  try{ const x = c.getContext('2d'); if(x && c.width && c.height) x.clearRect(0, 0, c.width, c.height); }catch{}
+  c.width = 0; c.height = 0; if(c.parentNode) c.remove();
+}
+function endJigDrag(){
+  const g = JIG; JIG = null; if(!g) return;
+  window.removeEventListener('pointermove', g.move);
+  window.removeEventListener('pointerup', g.up);
+  window.removeEventListener('pointercancel', g.up);
+  wipeCanvas(g.ghost);
+  if(g.wrap) g.wrap.style.opacity = '';
+}
+function paintJigPiece(canvas, src, id, cols, rows, cell, pad, d){
+  const box = cell + pad*2, dpr = Math.min(2, window.devicePixelRatio||1);
+  canvas.width = Math.max(1, Math.round(box*dpr)); canvas.height = Math.max(1, Math.round(box*dpr));
+  const ctx = canvas.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  const path = new Path2D(d);
+  ctx.save(); ctx.clip(path);
+  const c = id%cols, r = Math.floor(id/cols);
+  ctx.drawImage(src, -c*cell+pad, -r*cell+pad, cols*cell, rows*cell);
+  ctx.restore();
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 1.6; ctx.stroke(path);
+  ctx.strokeStyle = 'rgba(255,255,255,0.72)'; ctx.lineWidth = 0.8; ctx.stroke(path);
+}
+function jigGuards(el){ ['contextmenu','dragstart','selectstart'].forEach(e=>el.addEventListener(e, ev=>ev.preventDefault())); el.draggable = false; }
 const puzzles = () => Object.entries(R).filter(([d])=>d.startsWith('qm:z:')).map(([,v])=>v).sort((x,y)=>x.at-y.at);
 const fmtTime = ms => { const s = Math.round(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); };
 let PZ = null, PZBUSY = null;
@@ -494,9 +568,12 @@ function puzNew(){
 }
 function clearPuzzle(byDelete){
   if(!PZ) return; const z = PZ; PZ = null; if(byDelete) z.done = true;   // removed by the sender: do not report "left before finishing"
-
-  z.pieces.forEach(c=>{ c.width = c.height = 0; c.remove(); });
-  document.querySelectorAll('canvas.pzp').forEach(c=>{ c.width = c.height = 0; c.remove(); });
+  endJigDrag();
+  (z.pieces||[]).forEach(c=>{ const w = c.parentElement; wipeCanvas(c); if(w && w.classList.contains('pzpiece')) w.remove(); });
+  z.pieces = [];
+  wipeCanvas(z.source); z.source = null;
+  wipeCanvas(z.solvedCanvas); z.solvedCanvas = null;
+  document.querySelectorAll('canvas.pzp,canvas.pzsrc,canvas.pzdrag').forEach(wipeCanvas);
   if(!z.done && K && C){ publish('qm:zp:'+z.id, {t:'zp', id:z.id, st:'left', at:Date.now()}).catch(()=>{}); }
   const w = $('pzwrap'); if(w) w.innerHTML = `<div class="flag center" id="pzgone">${esc(t(byDelete?'imgDeletedBySender':'puzCleared'))}</div>`;
 }
@@ -517,70 +594,162 @@ async function puzPlay(id){
 }
 async function startPuzzle(id){
   if(PZBUSY||PZ) return; PZBUSY = id; VIEW = {};
+  let src = null, pieces = [];
   try{
     const ev = C.ev['qm:i:'+id], u = unb64(ev.content), key = await imgKey(id);
     const bytes = new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM', iv:u.slice(0,12)}, key, u.slice(12)));
     let bmp; try{ bmp = await createImageBitmap(new Blob([bytes],{type:'image/jpeg'})); } finally { bytes.fill(0); u.fill(0); }
-    const cols = bmp.width>=bmp.height ? 6 : 4, rows = 24/cols, cell = Math.floor(Math.min(bmp.width/cols, bmp.height/rows)), pieces = [];
-    for(let p=0;p<24;p++){ const c = document.createElement('canvas'); c.width = c.height = cell; c.className = 'pzp'; c.dataset.p = p;
-      c.getContext('2d').drawImage(bmp, (p%cols)*cell, Math.floor(p/cols)*cell, cell, cell, 0, 0, cell, cell);
-      ['contextmenu','dragstart','selectstart'].forEach(e=>c.addEventListener(e, ev=>ev.preventDefault())); attachDrag(c); pieces.push(c); }
+    const cols = bmp.width>=bmp.height ? 6 : 4, rows = 24/cols;
+    const srcCell = Math.floor(Math.min(bmp.width/cols, bmp.height/rows));
+    src = document.createElement('canvas'); src.className = 'pzsrc'; src.width = cols*srcCell; src.height = rows*srcCell;
+    src.getContext('2d').drawImage(bmp, 0, 0, src.width, src.height, 0, 0, src.width, src.height);
     bmp.close();
-    if(location.hash!=='#/puz/play/'+id || document.hidden){ pieces.forEach(c=>{ c.width=c.height=0; }); return; }
+    if(location.hash!=='#/puz/play/'+id || document.hidden){ wipeCanvas(src); return; }
+    const edges = jigEdges(cols, rows);
+    for(let p=0;p<24;p++){
+      const c = document.createElement('canvas'); c.className = 'pzp'; c.dataset.p = String(p); jigGuards(c);
+      const wrap = document.createElement('div'); wrap.className = 'pzpiece'; wrap.dataset.p = String(p); wrap.appendChild(c);
+      wrap.addEventListener('pointerdown', onJigDown); pieces.push(c);
+    }
     let order = shuffle([...Array(24).keys()]); while(order.every((v,i)=>v===i)) order = shuffle(order);
-    PZ = {id, cols, rows, pieces, slots:Array(24).fill(-1), tray:order, moves:0, t0:Date.now(), done:false, ms:0};
+    PZ = {id, cols, rows, edges, pieces, source:src, placed:Array(24).fill(false), order, moves:0, t0:Date.now(), done:false, ms:0, wrong:null, flash:null};
+    src = null; pieces = [];
     await consumeImage(id);        // view-once: the encrypted copy is forgotten here and overwritten on the relays
+    if(!PZ || PZ.id!==id) return;
     renderPuz();
-  }catch(e){ const w = $('pzwrap'); if(w) w.innerHTML = ''; }
+  }catch(e){
+    if(PZ && PZ.id===id){ const z = PZ; PZ = null; endJigDrag(); (z.pieces||[]).forEach(wipeCanvas); wipeCanvas(z.source); }
+    pieces.forEach(wipeCanvas); wipeCanvas(src);
+    const w = $('pzwrap'); if(w && !(PZ && PZ.id===id)) w.innerHTML = '';
+  }
   finally{ PZBUSY = null; }
 }
 function renderPuz(){
   const z = PZ; if(!z) return;
-  const width = Math.min($app.clientWidth||360, z.cols===6?480:360);
-  const budget = Math.max(300, (window.innerHeight||700) - 210);
-  let cell = Math.floor(width / z.cols);
-  const fits = c => { const per = Math.max(1, Math.floor((width+4)/(c+4))), rows = Math.ceil(24/per); return z.rows*c + rows*c + (rows-1)*4 + 28; };
-  while(cell>40 && fits(cell)>budget) cell--;
+  const m = puzFit(z); z.cell = m.cell; z.pad = m.pad; z.bw = m.bw; z.bh = m.bh; z.inset = m.inset;
+  if(z.source && z.pieces && z.pieces.length && !z.done){
+    z.paths = z.pieces.map((_, id)=>jigPath(id, z.cols, z.rows, z.cell, z.pad, z.edges));
+    z.pieces.forEach((c, id)=>{ if(c) paintJigPiece(c, z.source, id, z.cols, z.rows, z.cell, z.pad, z.paths[id]); });
+  }
+  const boardW = z.done ? z.bw : z.bw + z.inset*2, boardH = z.done ? z.bh : z.bh + z.inset*2;
   $app.innerHTML = `${head('puz')}<div id="pzwrap"><div class="flag center" id="pzstat"></div>
-    <div id="pzboard" class="pzboard" style="width:${cell*z.cols}px;grid-template-columns:repeat(${z.cols},${cell}px)">${[...Array(24).keys()].map(s=>`<div class="pzslot" data-s="${s}" style="width:${cell}px;height:${cell}px"></div>`).join('')}</div>
+    <div id="pzboard" class="pzboard${z.done?' solved':''}" style="width:${boardW}px;height:${boardH}px"><svg id="pzout" class="pzout" width="${boardW}" height="${boardH}" aria-hidden="true"></svg><div id="pzplaced" class="pzplaced"></div></div>
+    <p class="pzhint center" id="pzhint"></p>
     <div id="pztray" class="pztray"></div><div id="pzmsg" class="msg ok" style="display:none"></div></div>
     <p class="center">${reportBtn('puzzle',z.id)}</p><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
   status(); bindReport(); layoutPuz();
 }
+function showSolved(z){
+  const board = $('pzboard'); if(!board) return;
+  board.classList.add('solved'); board.style.width = z.bw+'px'; board.style.height = z.bh+'px';
+  if(!z.solvedCanvas && z.source){
+    const c = document.createElement('canvas'); c.className = 'pzp pzsolved'; c.width = z.source.width; c.height = z.source.height;
+    c.getContext('2d').drawImage(z.source, 0, 0); jigGuards(c); z.solvedCanvas = c;
+    (z.pieces||[]).forEach(pc=>{ const w = pc.parentElement; wipeCanvas(pc); if(w && w.classList.contains('pzpiece')) w.remove(); });
+    z.pieces = []; wipeCanvas(z.source); z.source = null;
+  }
+  board.replaceChildren();
+  const c = z.solvedCanvas; if(!c) return;
+  c.style.cssText = `width:${z.bw}px;height:${z.bh}px;display:block`;
+  board.appendChild(c);
+}
 function layoutPuz(){
   const z = PZ; if(!z) return;
-  const board = $('pzboard'), tray = $('pztray'); if(!board) return;
-  const cell = board.querySelector('.pzslot').offsetWidth;
-  z.pieces.forEach(c=>{ c.style.cssText = `width:${cell}px;height:${cell}px`; });
-  board.querySelectorAll('.pzslot').forEach(el=>{ const p = z.slots[+el.dataset.s]; if(p>=0) el.appendChild(z.pieces[p]); });
-  z.tray.forEach(p=>tray.appendChild(z.pieces[p]));
-  const ok = z.slots.filter((p,s)=>p===s).length;
-  if(ok===24){ if(!z.done){ z.done = true; z.ms = Date.now()-z.t0;
-      publish('qm:zp:'+z.id, {t:'zp', id:z.id, st:'solved', moves:z.moves, ms:z.ms, at:Date.now()}); } }
-  board.classList.toggle('solved', z.done); tray.style.display = z.done ? 'none' : '';
-  $('pzstat').textContent = z.done ? '' : t('puzDragHint',{k:ok,n:24});
-  const m = $('pzmsg'); m.style.display = z.done ? '' : 'none'; if(z.done) m.textContent = t('puzSolved',{moves:z.moves,time:fmtTime(z.ms)});
-}
-function dropPiece(p, s){
-  const z = PZ; if(!z||z.done) return; const cur = z.slots.indexOf(p);
-  if(s>=0){ const q = z.slots[s];
-    if(q!==p){ if(cur>=0) z.slots[cur] = q; else { z.tray = z.tray.filter(x=>x!==p); if(q>=0) z.tray.push(q); } z.slots[s] = p; z.moves++; } }
-  else if(cur>=0){ z.slots[cur] = -1; z.tray.push(p); z.moves++; }
-  layoutPuz();
-}
-function attachDrag(c){
-  c.addEventListener('pointerdown', e=>{
-    if(!PZ || PZ.done) return; e.preventDefault();
-    const ox = e.clientX, oy = e.clientY; c.setPointerCapture(e.pointerId); c.style.position = 'relative'; c.style.zIndex = 50; c.classList.add('drag');
-    const mv = ev => { c.style.transform = `translate(${ev.clientX-ox}px,${ev.clientY-oy}px) scale(1.08)`; };
-    const up = ev => { c.removeEventListener('pointermove',mv); c.removeEventListener('pointerup',up); c.removeEventListener('pointercancel',up);
-      try{ c.releasePointerCapture(ev.pointerId); }catch{}
-      c.classList.remove('drag'); c.style.transform = ''; c.style.zIndex = '';
-      const els = document.elementsFromPoint(ev.clientX, ev.clientY), se = els.find(el=>el.classList && el.classList.contains('pzslot'));
-      const moved = Math.abs(ev.clientX-ox)+Math.abs(ev.clientY-oy) > 6;
-      if(moved) dropPiece(+c.dataset.p, se ? +se.dataset.s : -1); else layoutPuz(); };
-    c.addEventListener('pointermove',mv); c.addEventListener('pointerup',up); c.addEventListener('pointercancel',up);
+  const board = $('pzboard'), tray = $('pztray'); if(!board || !tray) return;
+  const hint = $('pzhint'), stat = $('pzstat'), msg = $('pzmsg');
+  if(z.done){
+    tray.style.display = 'none'; if(hint) hint.style.display = 'none'; if(stat) stat.textContent = '';
+    if(msg){ msg.style.display = ''; msg.textContent = t('puzSolved',{moves:z.moves, time:fmtTime(z.ms)}); }
+    showSolved(z); return;
+  }
+  const box = z.cell + z.pad*2, trayBox = Math.round(box * JIG_TRAY);
+  const svg = $('pzout');
+  if(svg){ svg.replaceChildren();
+    const add = (i, bad) => {
+      const c = i%z.cols, r = Math.floor(i/z.cols), path = document.createElementNS('http://www.w3.org/2000/svg','path');
+      path.setAttribute('d', z.paths[i]);
+      path.setAttribute('transform', `translate(${z.inset + c*z.cell - z.pad} ${z.inset + r*z.cell - z.pad})`);
+      path.setAttribute('fill', bad ? 'rgba(255,80,80,0.32)' : 'rgba(255,255,255,0.05)');
+      path.setAttribute('stroke', bad ? '#ff5050' : 'rgba(255,255,255,0.42)');
+      path.setAttribute('stroke-width', bad ? '2.5' : '1.15');
+      path.setAttribute('stroke-linejoin', 'round'); path.setAttribute('stroke-linecap', 'round');
+      if(!bad) path.setAttribute('stroke-dasharray', '4 3');
+      svg.appendChild(path);
+    };
+    for(let i=0;i<24;i++) if(!z.placed[i]) add(i, z.wrong===i);
+    if(z.wrong!=null && z.placed[z.wrong]) add(z.wrong, true);
+  }
+  const placed = $('pzplaced');
+  for(let id=0;id<24;id++){
+    if(!z.placed[id] || !z.pieces[id]) continue;
+    const wrap = z.pieces[id].parentElement; if(!wrap) continue;
+    const c = id%z.cols, r = Math.floor(id/z.cols);
+    wrap.className = 'pzpiece placed'+(z.flash===id?' snap':'');
+    wrap.style.cssText = `left:${z.inset + c*z.cell - z.pad}px;top:${z.inset + r*z.cell - z.pad}px;width:${box}px;height:${box}px;z-index:${z.flash===id?3:1}`;
+    z.pieces[id].style.cssText = `width:${box}px;height:${box}px`;
+    if(placed) placed.appendChild(wrap);
+  }
+  z.order.forEach(id=>{
+    if(z.placed[id] || !z.pieces[id]) return;
+    const wrap = z.pieces[id].parentElement; if(!wrap) return;
+    wrap.className = 'pzpiece';
+    wrap.style.cssText = `width:${trayBox}px;height:${trayBox}px;opacity:${JIG&&JIG.id===id?0.25:1}`;
+    z.pieces[id].style.cssText = `width:${trayBox}px;height:${trayBox}px`;
+    tray.appendChild(wrap);
   });
+  const k = z.placed.filter(Boolean).length;
+  if(stat) stat.textContent = t('puzCount',{k, n:24});
+  if(hint){ hint.style.display = ''; hint.className = z.wrong!=null ? 'pzhint center bad' : 'pzhint center'; hint.textContent = z.wrong!=null ? t('puzWrong') : t('puzDragHint'); }
+  if(msg) msg.style.display = 'none';
+  tray.style.display = '';
+}
+function onJigDown(e){
+  const z = PZ; if(!z || z.done || JIG) return;
+  if(e.button!=null && e.button!==0) return;
+  const wrap = e.currentTarget, id = +wrap.dataset.p;
+  if(!z.pieces[id] || z.placed[id]) return;
+  if(e.cancelable) e.preventDefault();
+  const box = z.cell + z.pad*2, lift = e.pointerType==='touch' ? z.cell*0.7 : 0;
+  const ghost = document.createElement('canvas'); ghost.className = 'pzp pzdrag';
+  ghost.width = z.pieces[id].width; ghost.height = z.pieces[id].height;
+  ghost.getContext('2d').drawImage(z.pieces[id], 0, 0); jigGuards(ghost);
+  ghost.style.width = box+'px'; ghost.style.height = box+'px';
+  document.body.appendChild(ghost);
+  const place = (x, y) => { ghost.style.left = (x - box/2)+'px'; ghost.style.top = (y - lift - box/2)+'px'; };
+  place(e.clientX, e.clientY); wrap.style.opacity = '0.25';
+  const move = ev => { if(ev.cancelable) ev.preventDefault(); place(ev.clientX, ev.clientY); };
+  const up = ev => {
+    const g = JIG; if(!g) return;
+    let hit = -1;
+    if(ev.type!=='pointercancel' && PZ && $('pzboard')){
+      const rect = $('pzboard').getBoundingClientRect();
+      const px = ev.clientX - rect.left - PZ.inset, py = ev.clientY - g.lift - rect.top - PZ.inset;
+      const col = Math.floor(px / PZ.cell), row = Math.floor(py / PZ.cell);
+      if(col>=0 && col<PZ.cols && row>=0 && row<PZ.rows) hit = row*PZ.cols + col;
+    }
+    const pid = g.id;
+    endJigDrag();
+    const pz = PZ; if(!pz || pz.done) return;
+    if(hit<0){ layoutPuz(); return; }
+    pz.moves++;
+    if(hit===pid && !pz.placed[pid]){
+      pz.placed[pid] = true; pz.wrong = null;
+      try{ if(navigator.vibrate) navigator.vibrate(30); }catch{}
+      if(pz.placed.every(Boolean)){
+        pz.done = true; pz.ms = Date.now()-pz.t0; pz.flash = null;
+        publish('qm:zp:'+pz.id, {t:'zp', id:pz.id, st:'solved', moves:pz.moves, ms:pz.ms, at:Date.now()}).catch(()=>{});
+      } else pz.flash = pid;
+      layoutPuz();
+      if(pz.flash===pid) setTimeout(()=>{ if(PZ===pz && pz.flash===pid){ pz.flash = null; const el = document.querySelector('.pzpiece.snap'); if(el) el.classList.remove('snap'); } }, 600);
+    } else {
+      pz.wrong = hit; layoutPuz();
+      setTimeout(()=>{ if(PZ===pz && pz.wrong===hit){ pz.wrong = null; layoutPuz(); } }, 900);
+    }
+  };
+  JIG = {id, ghost, wrap, lift, move, up};
+  window.addEventListener('pointermove', move, {passive:false});
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
 }
 
 function sent(id){
