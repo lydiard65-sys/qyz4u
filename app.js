@@ -355,15 +355,15 @@ function draw(){
     draw(); window.scrollTo(0,y); });
   $app.querySelectorAll('[data-pick]').forEach(el=>el.onclick=()=>{ const bi=+el.dataset.pick, b=BK[bi], o=b.o.map(fill), i=V.starter;
     V.qs[i]={t:fill(b.t), n:o.length, o:[...o,'','',''].slice(0,4), c:-1, b:bi, g:b.g}; V.starter=null; saveDraft(); draw(); window.scrollTo(0,y); });
-  if($('imgbtn')) $('imgbtn').onclick = () => $('imgfile').click();
+  if($('imgbtn')) $('imgbtn').onclick = () => { if(needAdult()) return; $('imgfile').click(); };
   if($('imgfile')) $('imgfile').onchange = async e => {
-    const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+    const f = e.target.files[0]; e.target.value = ''; if(!f || needAdult()) return;
     $('imgerr').textContent = t('imgWorking'); const r = await prepImage(f);
     if(r.err){ V.imgErr = r.err; } else { V.imgErr = null; V.img = {bytes:r.bytes}; }
     draw(); };
   if($('imgrm')) $('imgrm').onclick = () => { if(V.img) V.img.bytes.fill(0); V.img = null; V.imgErr = null; draw(); };
   $('go').onclick = async () => {
-    if(problems().some(x=>x.p.length) || V.busy) return;
+    if(problems().some(x=>x.p.length) || V.busy || needAdult()) return;
     V.busy = true; $('go').disabled = true; $('go').textContent = t('sending');
     const id = rid(), title = (V.title||'').trim() || defTitle;
     const qs = V.qs.map(x=>({t:x.t.trim(), o:x.o.slice(0,x.n).map(s=>s.trim()), g:x.g||null, key:keyOf(x)}));
@@ -426,15 +426,15 @@ function puzNew(){
    <div class="flag bad" id="imgerr">${V.imgErr?esc(t(V.imgErr.k,V.imgErr.v)):''}</div>
    <div class="fine">${esc(t('infoDisclaimer'))}</div></div>`;
   status();
-  if($('imgbtn')) $('imgbtn').onclick = () => $('imgfile').click();
+  if($('imgbtn')) $('imgbtn').onclick = () => { if(needAdult()) return; $('imgfile').click(); };
   if($('imgfile')) $('imgfile').onchange = async e => {
-    const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+    const f = e.target.files[0]; e.target.value = ''; if(!f || needAdult()) return;
     $('imgerr').textContent = t('imgWorking'); const r = await prepPuzzleImage(f);
     if(r.err) V.imgErr = r.err; else { V.imgErr = null; V.img = {bytes:r.bytes}; }
     puzNew(); };
   if($('imgrm')) $('imgrm').onclick = () => { if(V.img) V.img.bytes.fill(0); V.img = null; puzNew(); };
   if($('pzsend')) $('pzsend').onclick = async () => {
-    if(!V.img || V.busy) return; V.busy = true; $('pzsend').disabled = true; $('pzsend').textContent = t('sending');
+    if(!V.img || V.busy || needAdult()) return; V.busy = true; $('pzsend').disabled = true; $('pzsend').textContent = t('sending');
     const id = rid(); await publishImg(id, V.img.bytes); V.img.bytes.fill(0);
     await publish('qm:z:'+id, {t:'puz', id, by:ME(), bySlot:K.mySlot, toSlot:otherSlot(), at:Date.now()});
     V = {}; go('#/s/puz');
@@ -461,7 +461,7 @@ async function puzPlay(id){
   else body = `<p class="sub">${esc(t('puzStartHelp'))}</p><button id="pzgo">${esc(t('puzStart'))}</button>`;
   $app.innerHTML = `${head('puz')}<h1>${th('puzIncoming',{by:nameOf(z.bySlot)})}</h1><div id="pzwrap">${body}</div><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
   status();
-  if($('pzgo')) $('pzgo').onclick = () => startPuzzle(id);
+  if($('pzgo')) $('pzgo').onclick = () => { if(needAdult()) return; startPuzzle(id); };
 }
 async function startPuzzle(id){
   if(PZBUSY||PZ) return; PZBUSY = id; VIEW = {};
@@ -557,7 +557,7 @@ async function play(id){
   const S = V.play;
   if(!S.started){
     $app.innerHTML = `${head(sec)}<h1>${th('quizzedYou',{by:nameOf(q.bySlot)})}</h1><p class="sub">${th('playIntro',{title:q.title,nq:t('nQuestions',{n}),by:nameOf(q.bySlot)})}</p>${scoreboard(sec)}<button id="st">${esc(t('start'))}</button>`;
-    status(); bindStory(); $('st').onclick = () => { S.started = true; play(id); }; return;
+    status(); bindStory(); $('st').onclick = () => { if(needAdult()) return; S.started = true; play(id); }; return;
   }
   const i = S.reveal!=null ? S.reveal.i : p.picks.length, x = q.qs[i];
   const running = S.score!=null ? S.score : null;
@@ -767,8 +767,25 @@ function fallbackSheet(blob, name, text, url){
 
 /* ---------------- public product pages (start, plans, privacy, terms) ---------------- */
 let ageMem = false;
+/* 18+ gate: the answer is remembered on this device. '1' = confirmed 18 or older, 'no' = said under 18 (uploads and quizzes stay blocked). */
 function adultOk(){ if(ageMem) return true; try{ return localStorage.getItem('qyz4u.adult')==='1'; }catch{ return false; } }
-function setAdult(on){ ageMem = !!on; try{ localStorage.setItem('qyz4u.adult', on?'1':'0'); }catch{} }
+function adultDeclined(){ if(ageMem) return false; try{ return localStorage.getItem('qyz4u.adult')==='no'; }catch{ return false; } }
+function setAdult(on){ ageMem = on===true; try{ localStorage.setItem('qyz4u.adult', on===true?'1':on==='no'?'no':'0'); }catch{} }
+let AGE_NEXT = '#/';
+function ageView(next){
+  VIEW = {}; if(next) AGE_NEXT = next;
+  const no = adultDeclined();
+  $app.innerHTML = `<div id="screen-age">${publicBar()}<h1>${esc(t('ageTitle'))}</h1>
+    ${no ? `<div class="card" id="age-blocked"><p class="msg bad" style="margin-top:0">${esc(t('ageBlocked'))}</p><p class="fine">${esc(t('ageBlockedHelp'))}</p></div>
+      <div class="stack"><button class="sec" id="age-change">${esc(t('ageChange'))}</button></div>`
+    : `<div class="card"><p style="margin-top:0">${esc(t('ageBody'))}</p></div>
+      <div class="stack"><button id="age-yes">${esc(t('ageYes'))}</button><button class="sec" id="age-no">${esc(t('ageNo'))}</button></div>
+      <p class="fine"><a href="#/terms">${esc(t('navTerms'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a></p>`}</div>`;
+  if($('age-yes')) $('age-yes').onclick = () => { setAdult(true); const n = AGE_NEXT; AGE_NEXT = '#/'; go(n==='#/age'?'#/':n); };
+  if($('age-no')) $('age-no').onclick = () => { setAdult('no'); ageView(); };
+  if($('age-change')) $('age-change').onclick = () => { setAdult(false); ageView(); };
+}
+const needAdult = () => { if(adultOk()) return false; ageView(location.hash||'#/'); return true; };
 function publicBar(){
   return `<p class="backrow"><a class="backlink" href="#/">← ${esc(t('back'))}</a></p><div class="top"><div class="brand">${LOGO()}<h1>QYZ4U ♥</h1></div></div>`;
 }
@@ -782,10 +799,11 @@ function startView(){
     <p class="kicker center">${esc(t('startKicker'))}</p>
     <h1 class="center" id="start-title">QYZ4U ♥</h1>
     <p class="sub center hero-lead">${esc(t('startLead'))}</p>
-    ${paired ? '' : `<label class="check"><input type="checkbox" id="ageok" ${ok?'checked':''}> <span>${esc(t('startAgree'))}</span></label>
+    ${paired ? '' : adultDeclined() ? `<div class="msg bad" id="age-blocked">${esc(t('ageBlocked'))}</div><p class="fine"><a href="#/age" id="age-review">${esc(t('ageChange'))}</a></p>` : `<label class="check"><input type="checkbox" id="ageok" ${ok?'checked':''}> <span>${esc(t('startAgree'))}</span></label>
+      <p class="fine"><a href="#/age" id="age-under">${esc(t('ageNoLink'))}</a></p>
       <p class="fine"><a href="#/terms">${esc(t('navTerms'))}</a> · <a href="#/privacy">${esc(t('navPrivacy'))}</a></p>`}
     <div class="stack">
-      <button id="startgo" ${!paired && !ok ? 'disabled' : ''}>${esc(paired ? t('continueGames') : t('startCta'))}</button>
+      <button id="startgo" ${!paired && (!ok || adultDeclined()) ? 'disabled' : ''}>${esc(paired ? t('continueGames') : t('startCta'))}</button>
       <a class="btn sec" href="#/plans">${esc(t('startPlans'))}</a>
     </div>
     <p class="fine center">${esc(t('startFreeNote'))}</p>
@@ -803,7 +821,7 @@ function startView(){
     <p class="fine">${esc(t('startInstall'))}</p>
   </div>`;
   $('startgo').onclick = () => {
-    if(!paired && !($('ageok') && $('ageok').checked)) return;
+    if(!paired && (adultDeclined() || !($('ageok') && $('ageok').checked))) return;
     if(!paired) setAdult(true);
     go(paired ? '#/' : '#/pair');
   };
@@ -878,11 +896,13 @@ async function route(soft){
   if(h==='/privacy') return legalPage('privacy','privacyTitle',PRIVACY);
   if(h==='/terms') return legalPage('terms','termsTitle',TERMS);
   if(h==='/plans') return plansPage();
+  if(h==='/age') return ageView();
   const paired = !!(P && P.me && P.other);
   if(!paired){
     if(h==='/pair'){ if(!adultOk()){ location.hash = '#/'; return; } return pairView(); }
     return startView();
   }
+  if(!adultOk()) return ageView('#'+h);          // 18+ gate before any game screen, upload or quiz start (also for couples paired before the gate existed)
   if(!K){ $app.innerHTML = `<p class="sub">${esc(t('pairing'))}</p>`; await enterPair(); }
   if(h==='/start') return startView();
   if(h==='/pair') return menu();
