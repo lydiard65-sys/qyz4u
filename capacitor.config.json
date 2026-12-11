@@ -1,0 +1,7 @@
+{
+  "appId": "com.qyz4u.app",
+  "appName": "QYZ4U",
+  "webDir": "www",
+  "android": { "allowMixedContent": false },
+  "ios": { "contentInset": "never" }
+}
