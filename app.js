@@ -88,7 +88,14 @@ async function ingest(ev){
     C.ev[dt] = ev; R[dt] = {img:true}; saveC(); changed(); return;
   }
   let data; try{ data = await decJSON(ev.content); }catch{ return; }
-  C.ev[dt] = ev; R[dt] = data; saveC(); changed();
+  C.ev[dt] = ev; R[dt] = data; saveC();
+  if(dt.startsWith('qm:i:') && data && data.t==='imgx' && data.by==='sender') senderDeletedHere(dt.slice(5));   // sender deleted it: clear it here too, even if it is on screen right now
+  changed();
+}
+function senderDeletedHere(id){
+  const s = seenImg(); if(!s.has(id)){ s.add(id); try{ localStorage.setItem(SEEN, JSON.stringify([...s])); }catch{} }
+  if(IMG && IMG.id===id) clearImage();
+  if(PZ && PZ.id===id) clearPuzzle(true);
 }
 async function publish(dt, data){
   const created_at = Math.max(now(), ((C.ev[dt]||{}).created_at||0)+1);
@@ -433,12 +440,13 @@ function puzNew(){
     V = {}; go('#/s/puz');
   };
 }
-function clearPuzzle(){
-  if(!PZ) return; const z = PZ; PZ = null;
+function clearPuzzle(byDelete){
+  if(!PZ) return; const z = PZ; PZ = null; if(byDelete) z.done = true;   // removed by the sender: do not report "left before finishing"
+
   z.pieces.forEach(c=>{ c.width = c.height = 0; c.remove(); });
   document.querySelectorAll('canvas.pzp').forEach(c=>{ c.width = c.height = 0; c.remove(); });
   if(!z.done && K && C){ publish('qm:zp:'+z.id, {t:'zp', id:z.id, st:'left', at:Date.now()}).catch(()=>{}); }
-  const w = $('pzwrap'); if(w) w.innerHTML = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
+  const w = $('pzwrap'); if(w) w.innerHTML = `<div class="flag center" id="pzgone">${esc(t(byDelete?'imgDeletedBySender':'puzCleared'))}</div>`;
 }
 async function puzPlay(id){
   const z = R['qm:z:'+id];
@@ -447,7 +455,8 @@ async function puzPlay(id){
   if(PZ && PZ.id===id){ VIEW = {}; return renderPuz(); }
   const ev = C.ev['qm:i:'+id]; let body;
   VIEW = {onSync:()=>{ if(!PZ && !PZBUSY) route(true); }};
-  if(seenImg().has(id) || (ev && !isImgEv(ev))) body = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
+  if(imgDeleted(id)) body = `<div class="flag center" id="pzgone">${esc(t('imgDeletedBySender'))}</div>`;
+  else if(seenImg().has(id) || (ev && !isImgEv(ev))) body = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
   else if(!ev) body = `<div class="flag center" id="pzwait">${esc(t('puzWait'))}</div>`;
   else body = `<p class="sub">${esc(t('puzStartHelp'))}</p><button id="pzgo">${esc(t('puzStart'))}</button>`;
   $app.innerHTML = `${head('puz')}<h1>${th('puzIncoming',{by:nameOf(z.bySlot)})}</h1><div id="pzwrap">${body}</div><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
@@ -596,9 +605,10 @@ function drawPriv(){
 }
 async function privImage(id){
   const box = $('privbox'); if(!box) return;
-  if(IMG && IMG.id===id) return drawPriv();
+  if(IMG && IMG.id===id && !imgDeleted(id)) return drawPriv();
   if(PRIVBUSY===id) return;
   const ev = C.ev['qm:i:'+id];
+  if(imgDeleted(id)){ if(IMG && IMG.id===id) clearImage(); box.innerHTML = `<div class="flag center" id="privgone">${esc(t('imgDeletedBySender'))}</div>`; return; }
   if(seenImg().has(id) || (ev && !isImgEv(ev))){ box.innerHTML = `<div class="flag center" id="privgone">${esc(t('privCleared'))}</div>`; return; }
   if(!ev){ box.innerHTML = `<div class="flag center" id="privwait">${esc(t('privLoading'))}</div>`; return; }
   PRIVBUSY = id;
