@@ -80,7 +80,7 @@ document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && K) RE
 
 async function ingest(ev){
   const dt = (ev.tags.find(t=>t[0]==='d')||[])[1];
-  if(!dt || !dt.startsWith('qm:') || ev.pubkey!==K.pk || ev.kind!==KIND) return;
+  if(!dt || !dt.startsWith('qm:') || ev.pubkey!==K.pk || ev.kind!==KIND || isBlocked()) return;
   const cur = C.ev[dt]; if(cur && cur.created_at >= ev.created_at) return;
   if(!NostrLite.verifyEvent(ev)) return;
   if(dt.startsWith('qm:i:') && isImgEv(ev)){      // encrypted private image: keep the ciphertext only, never decrypt until a perfect score
@@ -196,7 +196,7 @@ async function enterPair(){
   if(purged) saveC();
   const h = R['qm:h:'+K.mySlot];
   if(!h || h.name!==P.me) await publish('qm:h:'+K.mySlot, {t:'hello', name:P.me, at:Date.now()});
-  await computeScores(); Sync.start();
+  await computeScores(); if(!isBlocked()) Sync.start();
 }
 function unpair(){ if(!confirm(t('switchConfirm'))) return; Sync.stop(); clearImage(); clearPuzzle(); K=null; C=null; R={}; localStorage.removeItem(PROF); P={me:P.me, other:''}; go('#/'); route(); }
 
@@ -212,7 +212,7 @@ function menu(){
   <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div>`}</div>
   <h2 id="screen-menu">${esc(t('menuTitle'))}</h2>
   ${tiles.map(([k,ic,nm,ds,n])=>`<button class="tile" data-sec="${k}" id="tile-${k}"><span class="ti">${ic}</span><span class="tx"><b>${esc(nm)}</b><small>${esc(ds)}</small></span>${n?`<span class="badge">${esc(t('pendingBadge',{n}))}</span>`:''}</button>`).join('')}
-  <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
+  <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#/safety" id="safety-link">🚩 ${esc(t('safetyLink'))}</a> · <a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
   status();
   $app.querySelectorAll('[data-sec]').forEach(b=>b.onclick=()=>go('#/s/'+b.dataset.sec));
   $('sw').onclick = e => { e.preventDefault(); unpair(); };
@@ -228,13 +228,13 @@ function sectionHome(sec){
   $app.innerHTML = `${head(sec)}
   ${joined ? '' : `<div class="card" id="pairbox">${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div></div>`}
   ${intro}
-  ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">${th('madeYouQuiz',{by:nameOf(q.bySlot)})}</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${t('nQuestions',{n:q.qs.length})}${p&&p.picks.length?t('answeredSuffix',{k:p.picks.length}):''}</div><button data-play="${q.id}">${esc(p&&p.picks.length?t('carryOn'):t('playNow'))} →</button></div>`; }).join('')}
+  ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">${th('madeYouQuiz',{by:nameOf(q.bySlot)})}</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${t('nQuestions',{n:q.qs.length})}${p&&p.picks.length?t('answeredSuffix',{k:p.picks.length}):''}</div><button data-play="${q.id}">${esc(p&&p.picks.length?t('carryOn'):t('playNow'))} →</button><div style="margin-top:8px">${reportBtn('quiz',q.id)}</div></div>`; }).join('')}
   ${scoreboard(sec)}
   <div class="stack"><button id="mk">${th('makeQuiz',{other:ot})}</button></div>
   ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('yourQuizzes'))}</h2>${mine.map(q=>{ const p=playOf(q.id), s=SC[q.id];
      return `<div class="item"><div><div class="t">“${esc(q.title)}”</div><div class="s">${s!=null?th('theyGot',{who:ot,score:outOf(s,q.qs.length)}):p&&p.picks.length?th('answering',{who:ot,k:p.picks.length,n:q.qs.length}):th('waitingFor',{who:ot})}</div>${q.img?`<div class="s" data-priv="1">${esc(imgDeleted(q.id)?t('imgDeleted'):t('privAttached'))}</div>${senderDeleteBtn(q.id,q.bySlot)}`:''}</div><button class="small sec" data-story="${q.id}" aria-label="${esc(t('shareIG'))}">📸</button></div>`; }).join('')}</div>`:''}
   <p class="sub center" style="margin-top:16px;font-size:13px">${esc(t('freshLeft',{left,total:bank.length}))}</p>`;
-  status(); bindStory(); bindSenderDelete(()=>route(true));
+  status(); bindStory(); bindSenderDelete(()=>route(true)); bindReport();
   $('mk').onclick = () => { V = {}; go('#/create/'+sec); };
   $app.querySelectorAll('[data-play]').forEach(b=>b.onclick=()=>go('#/play/'+b.dataset.play));
 }
@@ -407,11 +407,11 @@ function puzHome(){
   const stat = z => { const p = R['qm:zp:'+z.id]; return p ? (p.st==='solved' ? th('puzStatusSolved',{who:ot,moves:p.moves,time:fmtTime(p.ms)}) : th('puzStatusLeft',{who:ot})) : th('puzStatusWait',{who:ot}); };
   $app.innerHTML = `${head('puz')}
   <div class="card"><div class="flag" style="margin:0">${th('puzIntro',{other:ot})}</div></div>
-  ${incoming.map(z=>`<div class="card todo"><div class="t">${th('puzIncoming',{by:nameOf(z.bySlot)})}</div><div style="margin-top:10px"><button data-pz="${z.id}">${esc(t('puzSolve'))}</button></div></div>`).join('')}
+  ${incoming.map(z=>`<div class="card todo"><div class="t">${th('puzIncoming',{by:nameOf(z.bySlot)})}</div><div style="margin-top:10px"><button data-pz="${z.id}">${esc(t('puzSolve'))}</button></div><div style="margin-top:8px">${reportBtn('puzzle',z.id)}</div></div>`).join('')}
   <div class="stack"><button id="pznew">${th('puzMake',{other:ot})}</button></div>
   ${mine.length?`<div class="card" style="margin-top:14px"><h2>${esc(t('puzYours'))}</h2>${mine.map(z=>`<div class="item"><div><div class="s" data-priv="1">${esc(imgDeleted(z.id)?t('imgDeleted'):t('privAttached'))}</div><div class="s">${stat(z)}</div>${senderDeleteBtn(z.id,z.bySlot)}</div></div>`).join('')}</div>`:''}
   <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
-  status(); bindSenderDelete(()=>route(true));
+  status(); bindSenderDelete(()=>route(true)); bindReport();
   $('pznew').onclick = () => { V = {}; go('#/puz/new'); };
   $app.querySelectorAll('[data-pz]').forEach(b=>b.onclick=()=>go('#/puz/play/'+b.dataset.pz));
 }
@@ -459,8 +459,8 @@ async function puzPlay(id){
   else if(seenImg().has(id) || (ev && !isImgEv(ev))) body = `<div class="flag center" id="pzgone">${esc(t('puzCleared'))}</div>`;
   else if(!ev) body = `<div class="flag center" id="pzwait">${esc(t('puzWait'))}</div>`;
   else body = `<p class="sub">${esc(t('puzStartHelp'))}</p><button id="pzgo">${esc(t('puzStart'))}</button>`;
-  $app.innerHTML = `${head('puz')}<h1>${th('puzIncoming',{by:nameOf(z.bySlot)})}</h1><div id="pzwrap">${body}</div><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
-  status();
+  $app.innerHTML = `${head('puz')}<h1>${th('puzIncoming',{by:nameOf(z.bySlot)})}</h1><div id="pzwrap">${body}</div><p class="center">${reportBtn('puzzle',id)}</p><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
+  status(); bindReport();
   if($('pzgo')) $('pzgo').onclick = () => { if(needAdult()) return; startPuzzle(id); };
 }
 async function startPuzzle(id){
@@ -492,8 +492,8 @@ function renderPuz(){
   $app.innerHTML = `${head('puz')}<div id="pzwrap"><div class="flag center" id="pzstat"></div>
     <div id="pzboard" class="pzboard" style="width:${cell*z.cols}px;grid-template-columns:repeat(${z.cols},${cell}px)">${[...Array(24).keys()].map(s=>`<div class="pzslot" data-s="${s}" style="width:${cell}px;height:${cell}px"></div>`).join('')}</div>
     <div id="pztray" class="pztray"></div><div id="pzmsg" class="msg ok" style="display:none"></div></div>
-    <p class="fine">${esc(t('infoDisclaimer'))}</p>`;
-  status(); layoutPuz();
+    <p class="center">${reportBtn('puzzle',z.id)}</p><p class="fine">${esc(t('infoDisclaimer'))}</p>`;
+  status(); bindReport(); layoutPuz();
 }
 function layoutPuz(){
   const z = PZ; if(!z) return;
@@ -556,8 +556,8 @@ async function play(id){
   if(!V.play || V.play.id!==id) V = {play:{id, started: p.picks.length>0, reveal:null, score:null}};
   const S = V.play;
   if(!S.started){
-    $app.innerHTML = `${head(sec)}<h1>${th('quizzedYou',{by:nameOf(q.bySlot)})}</h1><p class="sub">${th('playIntro',{title:q.title,nq:t('nQuestions',{n}),by:nameOf(q.bySlot)})}</p>${scoreboard(sec)}<button id="st">${esc(t('start'))}</button>`;
-    status(); bindStory(); $('st').onclick = () => { if(needAdult()) return; S.started = true; play(id); }; return;
+    $app.innerHTML = `${head(sec)}<h1>${th('quizzedYou',{by:nameOf(q.bySlot)})}</h1><p class="sub">${th('playIntro',{title:q.title,nq:t('nQuestions',{n}),by:nameOf(q.bySlot)})}</p>${scoreboard(sec)}<button id="st">${esc(t('start'))}</button><p class="center" style="margin-top:10px">${reportBtn('quiz',id)}</p>`;
+    status(); bindStory(); bindReport(); $('st').onclick = () => { if(needAdult()) return; S.started = true; play(id); }; return;
   }
   const i = S.reveal!=null ? S.reveal.i : p.picks.length, x = q.qs[i];
   const running = S.score!=null ? S.score : null;
@@ -602,6 +602,7 @@ function drawPriv(){
   box.firstChild.appendChild(c);
   const note = document.createElement('p'); note.className = 'fine'; note.dataset.disclaimer = '1'; note.textContent = t('infoDisclaimer');
   box.firstChild.appendChild(note);
+  const rp = document.createElement('p'); rp.className = 'center'; rp.innerHTML = reportBtn('picture', IMG.id); box.firstChild.appendChild(rp); bindReport();
 }
 async function privImage(id){
   const box = $('privbox'); if(!box) return;
@@ -674,8 +675,73 @@ function round(id){
   <p class="sub center">${mineToPlay?th('onTheirQuiz',{by:nameOf(q.bySlot),title:q.title}):th('onYourQuiz',{title:q.title})}</p>${mineToPlay && s===n && n===NQ && q.img && sec==='btc' ? '<div id="privbox"></div>' : ''}${scoreboard(sec)}
   <div class="stack"><button class="ig" id="ig">${esc(t('shareScoreStory'))}</button>
   <button class="sec" id="mk">✏️ ${mineToPlay?th('myTurn',{other:OT()}):th('makeAnother',{other:OT()})}</button><button class="sec" id="hm">${esc(t('scoreboardBtn'))}</button></div>`;
-  status(); bindStory(); $('ig').onclick=()=>storyFor(id); $('mk').onclick=()=>{ V={}; go('#/create/'+sec); }; $('hm').onclick=()=>go('#/s/'+sec);
+  if(q.bySlot!==K.mySlot){ const r = document.createElement('p'); r.className = 'center'; r.style.marginTop = '10px'; r.innerHTML = reportBtn('quiz',id); $app.appendChild(r); }
+  status(); bindStory(); bindReport(); $('ig').onclick=()=>storyFor(id); $('mk').onclick=()=>{ V={}; go('#/create/'+sec); }; $('hm').onclick=()=>go('#/s/'+sec);
   if(mineToPlay && s===n && n===NQ && q.img && sec==='btc') privImage(id);   // perfect score only; below that nothing about an image is rendered anywhere
+}
+
+/* ---------------- Report and block (stored on this device only: QYZ4U has no accounts and no server) ---------------- */
+const REPK = 'qyz4u.reports', BLKK = 'qyz4u.blocked', SUPPORT = '[support email]';
+const reportsAll = () => { try{ return JSON.parse(localStorage.getItem(REPK))||[]; }catch{ return []; } };
+const blockedAll = () => { try{ return JSON.parse(localStorage.getItem(BLKK))||{}; }catch{ return {}; } };
+const pairId = () => K ? K.pk.slice(0,20) : '';
+const isBlocked = () => !!(K && blockedAll()[pairId()]);
+function saveReport(r){ const a = reportsAll(); a.push(r); try{ localStorage.setItem(REPK, JSON.stringify(a)); }catch{} }
+function blockPartner(){
+  const b = blockedAll(); b[pairId()] = {name:OT(), at:new Date().toISOString()}; try{ localStorage.setItem(BLKK, JSON.stringify(b)); }catch{}
+  clearImage(); clearPuzzle(true); Sync.stop();
+  // forget the partner's encrypted pictures cached on this phone so nothing from them can be opened here
+  const theirs = new Set([...quizzes().filter(q=>q.bySlot!==K.mySlot).map(q=>q.id), ...puzzles().filter(z=>z.bySlot!==K.mySlot).map(z=>z.id)]);
+  for(const dt of Object.keys(C.ev)) if(dt.startsWith('qm:i:') && theirs.has(dt.slice(5)) && isImgEv(C.ev[dt])){ delete C.ev[dt]; delete R[dt]; }
+  saveC();
+}
+function unblockPartner(){ const b = blockedAll(); delete b[pairId()]; try{ localStorage.setItem(BLKK, JSON.stringify(b)); }catch{} Sync.start(); }
+const reportBtn = (kind, id) => `<button class="small sec report" data-report="${esc(kind)}:${esc(id||'')}">🚩 ${esc(t('reportBtn'))}</button>`;
+function bindReport(){ document.querySelectorAll('[data-report]').forEach(b=>b.onclick=()=>{ const [k,...r] = b.dataset.report.split(':'); reportSheet(k, r.join(':')); }); }
+const REASONS = ['repHarass','repUnwanted','repMinor','repConsent','repOther'];
+function reportSheet(kind, id){
+  const old = $('reportsheet'); if(old) old.remove();
+  const m = document.createElement('div'); m.className = 'modal'; m.id = 'reportsheet';
+  m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h2>🚩 ${esc(t('reportTitle',{other:OT()}))}</h2>
+    <p class="sub">${esc(t('reportLead'))}</p>
+    ${REASONS.map((k,i)=>`<label class="check"><input type="radio" name="rr" value="${k}" ${i===0?'checked':''}> <span>${esc(t(k))}</span></label>`).join('')}
+    <label>${esc(t('reportNote'))}</label><textarea id="rnote" maxlength="500" rows="3" style="width:100%;font:inherit;color:var(--txt);background:#00000040;border:1px solid var(--line);border-radius:12px;padding:10px"></textarea>
+    <label class="check"><input type="checkbox" id="rblock"> <span>${esc(t('reportAlsoBlock',{other:OT()}))}</span></label>
+    <div class="stack" style="margin-top:12px"><button id="rsave">${esc(t('reportSave'))}</button><button class="sec" id="rcancel">${esc(t('cancel'))}</button></div>
+    <p class="fine">${esc(t('reportFine',{email:SUPPORT}))}</p></div>`;
+  document.body.appendChild(m);
+  m.querySelector('#rcancel').onclick = () => m.remove();
+  m.onclick = e => { if(e.target===m) m.remove(); };
+  m.querySelector('#rsave').onclick = () => {
+    const reason = (m.querySelector('input[name=rr]:checked')||{}).value || 'repOther', block = m.querySelector('#rblock').checked;
+    saveReport({id:rid(), at:new Date().toISOString(), partner:OT(), pair:pairId().slice(0,12), item:kind+(id?':'+id:''), reason, note:m.querySelector('#rnote').value.trim().slice(0,500), blocked:block});
+    if(block) blockPartner();
+    m.querySelector('.sheet').innerHTML = `<h2>✅ ${esc(t('reportSaved'))}</h2><p class="sub" id="report-done">${esc(t('reportSavedBody',{email:SUPPORT}))}</p>
+      <div class="stack"><a class="btn sec" href="#/safety" id="rsafety">${esc(t('safetyOpen'))}</a><button class="sec" id="rclose">${esc(t('close'))}</button></div>`;
+    m.querySelector('#rclose').onclick = () => { m.remove(); route(true); };
+    m.querySelector('#rsafety').onclick = () => m.remove();
+  };
+}
+function safetyView(){
+  VIEW = {};
+  const ot = OT(), mine = reportsAll().filter(r=>r.pair===pairId().slice(0,12)).reverse(), bl = isBlocked();
+  $app.innerHTML = `${head()}<div id="screen-safety"><div class="secbar"><button class="small sec" data-menu="1">← ${esc(t('menuBtn'))}</button></div>
+    <h1>${esc(t('safetyTitle'))}</h1>
+    <div class="card"><h2>🚩 ${esc(t('reportTitle',{other:ot}))}</h2><p class="sub">${esc(t('reportLead'))}</p>${reportBtn('partner','')}</div>
+    <div class="card"><h2>⛔ ${esc(bl?t('blockedTitle',{other:ot}):t('blockTitle',{other:ot}))}</h2><p class="sub">${esc(t('blockHelp',{other:ot}))}</p>
+      ${bl?`<button class="sec" id="unblock">${esc(t('unblockBtn',{other:ot}))}</button>`:`<button class="sec" id="block">${esc(t('blockBtn',{other:ot}))}</button>`}</div>
+    <div class="card"><h2>${esc(t('reportsSaved'))}</h2>${mine.length?mine.map(r=>`<div class="item" data-rep="${esc(r.id)}"><div><div class="t">${esc(t(r.reason))}</div><div class="s">${esc(new Date(r.at).toLocaleString())} · ${esc(r.item)}${r.blocked?' · '+esc(t('blockedWord')):''}</div>${r.note?`<div class="s">“${esc(r.note)}”</div>`:''}</div></div>`).join(''):`<p class="sub" style="margin:0">${esc(t('reportsNone'))}</p>`}
+      <p class="fine">${esc(t('reportsLocal'))}</p></div>
+    <div class="card"><h2>${esc(t('takedownTitle'))}</h2><p class="sub" id="takedown">${esc(t('takedownBody',{email:SUPPORT}))}</p></div></div>`;
+  bindReport();
+  if($('block')) $('block').onclick = () => { if(!confirm(t('blockConfirm',{other:ot}))) return; blockPartner(); toast(t('blockedToast',{other:ot})); go('#/'); };
+  if($('unblock')) $('unblock').onclick = () => { unblockPartner(); toast(t('unblockedToast',{other:ot})); safetyView(); };
+}
+function blockedView(){
+  VIEW = {}; const ot = OT();
+  $app.innerHTML = `${head()}<div class="card" id="blocked-card"><h2>⛔ ${esc(t('blockedTitle',{other:ot}))}</h2><p class="sub">${esc(t('blockHelp',{other:ot}))}</p>
+    <div class="stack"><a class="btn sec" href="#/safety">${esc(t('safetyOpen'))}</a><button class="sec" id="sw2">${esc(t('switchNames'))}</button></div></div>`;
+  $('sw2').onclick = () => unpair();
 }
 
 /* ---------------- Information (disclaimer) ---------------- */
@@ -890,7 +956,7 @@ function plansPage(){
 /* ---------------- router ---------------- */
 async function route(soft){
   const h = location.hash.replace(/^#/,'') || '/';
-  if(!soft){ window.scrollTo(0,0); const info=document.getElementById('infosheet'); if(info) info.remove(); }
+  if(!soft){ window.scrollTo(0,0); ['infosheet','reportsheet'].forEach(x=>{ const el=document.getElementById(x); if(el) el.remove(); }); }
   if(IMG && h!=='/round/'+IMG.id) clearImage();
   if(PZ && h!=='/puz/play/'+PZ.id) clearPuzzle();       // leaving the results screen removes the private image from memory and DOM
   if(h==='/privacy') return legalPage('privacy','privacyTitle',PRIVACY);
@@ -905,6 +971,8 @@ async function route(soft){
   if(!adultOk()) return ageView('#'+h);          // 18+ gate before any game screen, upload or quiz start (also for couples paired before the gate existed)
   if(!K){ $app.innerHTML = `<p class="sub">${esc(t('pairing'))}</p>`; await enterPair(); }
   if(h==='/start') return startView();
+  if(h==='/safety') return safetyView();
+  if(isBlocked()) return blockedView();          // blocked on this phone: none of the partner's quizzes, puzzles or pictures are shown
   if(h==='/pair') return menu();
   if(h.startsWith('/play/')) return play(h.slice(6));
   if(h.startsWith('/round/')) return round(h.slice(7));
