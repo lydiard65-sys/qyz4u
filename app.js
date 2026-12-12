@@ -1,9 +1,11 @@
 /* Branded link: https://lydiard65-sys.github.io/qyz4u/ (same quiz also at /q/ and /quiz/names/) */
 const SHARE_URL = 'https://lydiard65-sys.github.io/qyz4u/';
 "use strict";
-/* Quiz Me ♥ (names edition)
-   Pairing: both people type their own name + partner's name. The two names (trimmed, case-insensitive, sorted)
-   are stretched with PBKDF2 into (1) a shared Nostr signing key and (2) an AES-GCM key.
+/* Quiz Me ♥
+   Pairing: the 8-character code is the only shared secret. PBKDF2 stretches that code into
+   (1) a shared Nostr signing key and (2) an AES-GCM key. Names are display labels on each phone
+   and are never mixed into the key. Slot a/b is chosen on the device (creator vs joiner) and
+   stored in localStorage with a per-device id, not by comparing name strings.
    Shared state = small encrypted records published to several free public Nostr relays (no account, no API key).
    Each phone also keeps a full local copy and re-publishes anything a relay is missing. */
 const NQ = 10, KIND = 30078, APP = 'quizme-names-v1';
@@ -28,9 +30,9 @@ const $ = id => document.getElementById(id);
 
 /* ---------------- local profile + per-pair cache ---------------- */
 const PROF = 'qmn.profile';
-let P = (()=>{ try{ return JSON.parse(localStorage.getItem(PROF))||null; }catch{ return null; } })();   // {me, other, code}
-/* Pairing code: a random secret shared only between the two partners and mixed into the pair key, so two couples
-   with the same two names no longer land in the same game. 8 characters, no look-alikes (no 0/O, 1/I/L). */
+let P = (()=>{ try{ return JSON.parse(localStorage.getItem(PROF))||null; }catch{ return null; } })();   // {me, other, code, slot, deviceId} — other is a display label only
+/* Pairing code: the sole shared secret for the room. 8 characters, no look-alikes (no 0/O, 1/I/L).
+   salt.v2 also folded in the two sorted names. salt.v3 is the code alone, so spelling never decides the room. */
 const CODE_ALPH = '23456789ABCDEFGHJKMNPQRSTUVWXYZ', CODE_LEN = 8;
 const normCode = s => String(s||'').toUpperCase().replace(/[\s\-_.]/g, '');
 const codeOk = c => c.length===CODE_LEN && [...c].every(x=>CODE_ALPH.includes(x));
@@ -38,22 +40,28 @@ function newCode(){ const out = []; const buf = new Uint8Array(32);
   while(out.length<CODE_LEN){ crypto.getRandomValues(buf); for(const b of buf){ if(b < 248 && out.length<CODE_LEN) out.push(CODE_ALPH[b % 31]); } }   // 248 = 8*31: rejection sampling keeps it uniform
   return out.join(''); }
 const showCode = c => c.slice(0,4)+'-'+c.slice(4);
-const isPaired = () => !!(P && P.me && P.other && P.code);
+const isPaired = () => !!(P && P.me && codeOk(normCode(P.code)) && (P.slot==='a' || P.slot==='b'));
 const legacyPair = () => !!(P && P.me && P.other && !P.code);   // paired before codes existed: must re-pair once
+function deviceId(){
+  const k = 'qyz4u.device';
+  try{ let id = localStorage.getItem(k); if(!id){ id = rid(); localStorage.setItem(k, id); } return id; }catch{ return rid(); }
+}
+function savedName(){ try{ return localStorage.getItem('qyz4u.name')||''; }catch{ return ''; } }
+function rememberName(n){ try{ if(n) localStorage.setItem('qyz4u.name', n); }catch{} }
 let K = null;          // keys for current pair
 let C = null;          // cache {ev:{d:event}, draft, seen:[]}
 let R = {};            // decrypted records d -> data
 let SC = {};           // quiz id -> score (computed)
 const saveC = () => { if(K) localStorage.setItem('qmn.pair.'+K.pk.slice(0,20), JSON.stringify(C)); };
 
-async function deriveKeys(me, other, code){
-  const [x,y] = [nn(me), nn(other)].sort(), c = normCode(code);
+async function deriveKeys(code){
+  const c = normCode(code);
   if(!codeOk(c)) throw new Error('pairing code missing');
-  const base = await crypto.subtle.importKey('raw', enc.encode(`${APP}|${x}|${y}|code:${c}`), 'PBKDF2', false, ['deriveBits']);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', salt:enc.encode('quizme.pair.salt.v2'), iterations:150000, hash:'SHA-256'}, base, 512));
+  const base = await crypto.subtle.importKey('raw', enc.encode(`${APP}|code:${c}`), 'PBKDF2', false, ['deriveBits']);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2', salt:enc.encode('quizme.pair.salt.v3'), iterations:150000, hash:'SHA-256'}, base, 512));
   const sk = bits.slice(0,32), raw = bits.slice(32);
   const aes = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt','decrypt']);
-  return { sk, raw, aes, pk: NostrLite.getPublicKey(sk), mySlot: nn(me)===x ? 'a' : 'b' };
+  return { sk, raw, aes, pk: NostrLite.getPublicKey(sk), mySlot: P.slot };
 }
 async function encJSON(o, key){ const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM', iv}, key||K.aes, enc.encode(JSON.stringify(o))));
@@ -130,7 +138,7 @@ function status(){ const el = $('sync'); if(!el) return; const n = Sync.count();
   el.innerHTML = `<span class="dot ${n?'on':''}"></span>${esc(n?t('synced',{n,total:RELAYS.length}):t('connecting'))}`; }
 
 /* ---------------- derived state ---------------- */
-const nameOf = slot => { const h = R['qm:h:'+slot]; if(h && h.name) return h.name; return slot===K.mySlot ? P.me : P.other; };
+const nameOf = slot => { const h = R['qm:h:'+slot]; if(h && h.name) return h.name; if(slot===K.mySlot) return P.me || t('yourPartner'); return (P && P.other) || t('yourPartner'); };
 const ME = () => nameOf(K.mySlot), OT = () => nameOf(K.mySlot==='a'?'b':'a'), otherSlot = () => K.mySlot==='a'?'b':'a';
 /* Sections: main quiz, Behind the Curtain (btc), funny round (fun). Each has its own question bank, quizzes, scoreboard and no-repeat tracking. Quiz records carry sec ('main' if absent). */
 const SECS = {
@@ -185,28 +193,57 @@ function pairView(){
   const g = Object.assign({}, P||{}, PD||{}); if(!(PD && PD.code)) g.code = '';
   const joining = !!(PD && PD.code);
   $app.innerHTML = `<div id="screen-pair"><p class="backrow"><a class="backlink" href="#/">← ${esc(t('back'))}</a></p><div class="center logo-hero">${LOGO()}</div><h1 class="center">QYZ4U ♥</h1><p class="sub center">${esc(t('intro1'))}<br>${esc(t('intro2'))}</p>
-  <div class="card"><label style="margin-top:0">${esc(t('yourName'))}</label><input id="me" value="${esc(g.me||'')}" placeholder="${esc(t('phMe'))}" maxlength="24" autocomplete="off">
+  <div class="card"><label style="margin-top:0">${esc(t('yourName'))}</label><input id="me" value="${esc(g.me||savedName())}" placeholder="${esc(t('phMe'))}" maxlength="24" autocomplete="off">
   <label>${esc(t('partnerName'))}</label><input id="other" value="${esc(g.other||'')}" placeholder="${esc(t('phOther'))}" maxlength="24" autocomplete="off">
+  <p class="flag">${esc(t('nameDisplayOnly'))}</p>
   <label for="code">${esc(t('codeLabel'))}</label><input id="code" value="${esc(g.code?showCode(normCode(g.code)):'')}" placeholder="${esc(t('codePh'))}" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false">
-  <div class="flag ${joining?'ok':''}" id="codehelp">${esc(t(joining?'codeFromLink':'codeHelp'))}</div>
+  <div class="flag ${joining?'ok':''}" id="codehelp">${esc(t(joining?'codeFromLinkNow':'codeHelpNow'))}</div>
   <div class="flag" id="perr"></div>
   <div style="margin-top:14px"><button id="pair">${esc(t('pairBtn'))}</button></div></div>
-  <p class="sub" style="font-size:13px">${esc(t('pairHelp'))}</p>
-  <p class="fine">${esc(t('pairWarn'))}</p><p class="notice" id="repair-note">${esc(t(legacyPair()?'repairNoteYou':'repairNote'))}</p></div>`;
+  <p class="sub" style="font-size:13px">${esc(t('pairHelpNow'))}</p>
+  <p class="fine">${esc(t('pairWarnNow'))}</p><p class="notice" id="repair-note">${esc(t(legacyPair()?'repairNoteYou':'repairNote'))}</p></div>`;
   $('pair').onclick = async () => {
     const me = nice($('me').value), other = nice($('other').value), typed = normCode($('code').value);
-    if(!me || !other) return $('perr').textContent = t('errBoth');
-    if(nn(me)===nn(other)) return $('perr').textContent = t('errDiff');
+    if(!me) return $('perr').textContent = t('errName');
     if(typed && !codeOk(typed)) return $('perr').textContent = t('errCode');
     const created = !typed, code = typed || newCode();
+    const slot = (P && normCode(P.code)===code && (P.slot==='a'||P.slot==='b')) ? P.slot : (created ? 'a' : 'b');
     $('pair').disabled = true; $('pair').textContent = t('pairing');
-    if(K){ Sync.stop(); clearImage(); clearPuzzle(); K = null; C = null; R = {}; }
-    P = {me, other, code}; PD = null; try{ sessionStorage.removeItem('qyz4u.join'); }catch{}
-    localStorage.setItem(PROF, JSON.stringify(P)); await enterPair(); go(created ? '#/code' : '#/');
+    await completePair({me, other, code, slot});
+    go(created ? '#/code' : '#/');
   };
 }
+function joinNameView(){
+  VIEW = {};
+  const code = normCode((PD && PD.code) || '');
+  $app.innerHTML = `<div id="screen-join"><p class="backrow"><a class="backlink" href="#/">← ${esc(t('back'))}</a></p><div class="center logo-hero">${LOGO()}</div><h1 class="center" id="join-title">${esc(t('joinTitle'))}</h1>
+  <p class="sub center">${esc(t('joinLead'))}</p>
+  <div class="card"><label style="margin-top:0">${esc(t('yourName'))}</label><input id="me" value="${esc(savedName())}" placeholder="${esc(t('phMe'))}" maxlength="24" autocomplete="off">
+  <p class="flag ok" id="joincode">${esc(t('joinCodeReady',{code:showCode(code)}))}</p>
+  <div class="flag" id="perr"></div>
+  <div style="margin-top:14px"><button id="pair">${esc(t('joinBtn'))}</button></div></div>
+  <p class="fine">${esc(t('pairWarnNow'))}</p></div>`;
+  $('pair').onclick = async () => {
+    const me = nice($('me').value);
+    if(!me) return $('perr').textContent = t('errName');
+    $('pair').disabled = true; $('pair').textContent = t('pairing');
+    const slot = (P && normCode(P.code)===code && (P.slot==='a'||P.slot==='b')) ? P.slot : 'b';
+    await completePair({me, other:(P && normCode(P.code)===code && P.other) || '', code, slot});
+    go('#/');
+  };
+}
+async function completePair({me, other, code, slot}){
+  me = nice(me); other = nice(other||''); code = normCode(code);
+  if(!me || !codeOk(code) || (slot!=='a' && slot!=='b')) throw new Error('pair');
+  if(K){ Sync.stop(); clearImage(); clearPuzzle(); K = null; C = null; R = {}; }
+  P = {me, other, code, slot, deviceId: deviceId()};
+  PD = null; try{ sessionStorage.removeItem('qyz4u.join'); }catch{}
+  rememberName(me);
+  localStorage.setItem(PROF, JSON.stringify(P));
+  await enterPair();
+}
 async function enterPair(){
-  Sync.stop(); K = await deriveKeys(P.me, P.other, P.code); R = {}; SC = {};
+  Sync.stop(); K = await deriveKeys(P.code); R = {}; SC = {};
   C = (()=>{ try{ return JSON.parse(localStorage.getItem('qmn.pair.'+K.pk.slice(0,20)))||null; }catch{ return null; } })() || {ev:{}, draft:null};
   const seen = seenImg(); let purged = false;
   for(const [dt,ev] of Object.entries(C.ev)){
@@ -214,14 +251,102 @@ async function enterPair(){
     try{ R[dt] = await decJSON(ev.content); }catch{} }
   if(purged) saveC();
   const h = R['qm:h:'+K.mySlot];
-  if(!h || h.name!==P.me) await publish('qm:h:'+K.mySlot, {t:'hello', name:P.me, at:Date.now()});
+  if(!h || h.name!==P.me || h.device!==P.deviceId) await publish('qm:h:'+K.mySlot, {t:'hello', name:P.me, device:P.deviceId, at:Date.now()});
   await computeScores(); if(!isBlocked()) Sync.start();
 }
 function unpair(){ if(!confirm(t('switchConfirm'))) return; Sync.stop(); clearImage(); clearPuzzle(); K=null; C=null; R={}; localStorage.removeItem(PROF); P={me:P.me, other:''}; go('#/'); route(); }
 
-/* share the pairing code: link (code in the #fragment, which browsers do not send to the web server) + QR code */
-const linkBase = () => (/^https?:$/.test(location.protocol) && location.hostname!=='localhost') ? location.origin+location.pathname : SHARE_URL;
-const joinLink = () => linkBase() + '#/join/' + P.code;
+/* Tap-to-join link. The code lives in the hash so a static host never receives it.
+   Accepted on load: #join=ABCD-2345, #/join/ABCD2345, and ?join=ABCD-2345.
+   Later, iOS Universal Links and Android App Links open the Capacitor app from the same HTTPS URL.
+   Host /.well-known/apple-app-site-association and /.well-known/assetlinks.json — see NATIVE.md. They are not deployed yet. */
+const linkBase = () => (/^https?:$/.test(location.protocol) && location.hostname!=='localhost' && location.hostname!=='127.0.0.1') ? location.origin+location.pathname : SHARE_URL;
+const joinLinkFor = code => linkBase() + '#join=' + showCode(normCode(code));
+const joinLink = () => joinLinkFor(P.code);
+function readJoin(){
+  try{ const q = new URLSearchParams(location.search).get('join'); if(q) return q; }catch{}
+  const h = location.hash.replace(/^#/,'');
+  const m = /^(?:join=|\/join\/)(.+)$/.exec(h);
+  return m ? decodeURIComponent(m[1]) : '';
+}
+/* TODO: the small QYZ4U server (Square payments and unlock codes) is not built.
+   Set INVITE_ENDPOINT to its URL and this function will POST the invite.
+   Until then it returns pending and the phone hands off with mailto: or sms:. */
+const INVITE_ENDPOINT = '';
+async function sendPairingInvite({channel, to, code, link, senderName}){
+  const payload = {channel, to, code, link, senderName};
+  window.__lastInvite = payload;
+  if(!INVITE_ENDPOINT) return {ok:false, pending:true, via:'device'};
+  try{
+    const res = await fetch(INVITE_ENDPOINT, {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(payload)});
+    if(!res.ok) return {ok:false, pending:true, via:'device'};
+    return {ok:true, via:'server'};
+  }catch{ return {ok:false, pending:true, via:'device'}; }
+}
+function inviteBody(channel, senderName, code){
+  const link = joinLinkFor(code), pretty = showCode(normCode(code)), who = senderName || t('yourPartner');
+  if(channel==='sms') return t('inviteSmsBody',{who, link, code:pretty});
+  return t('inviteEmailBody',{who, link, code:pretty});
+}
+const inviteSubject = () => t('inviteEmailSubject');
+function validEmail(s){ return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s||'').trim()); }
+function validPhone(s){
+  const raw = String(s||'').trim();
+  if(!/^\+?[\d\s().-]{8,}$/.test(raw)) return '';
+  const digits = raw.replace(/\D/g,'');
+  if(digits.length<8 || digits.length>15) return '';
+  return (raw.startsWith('+') ? '+' : '') + digits;
+}
+function inviteHref(channel, to, body){
+  if(channel==='sms'){
+    const n = String(to).replace(/[^\d+]/g,'');
+    return 'sms:'+n+'?&body='+encodeURIComponent(body);
+  }
+  return 'mailto:'+encodeURIComponent(to)+'?subject='+encodeURIComponent(inviteSubject())+'&body='+encodeURIComponent(body);
+}
+function inviteBox(){
+  return `<div id="invite"><label>${esc(t('inviteLabel'))}</label>
+    <div class="seg" id="invchan"><button type="button" data-ch="email" class="on">${esc(t('inviteEmail'))}</button><button type="button" data-ch="sms">${esc(t('inviteSms'))}</button></div>
+    <input id="invto" inputmode="email" autocomplete="email" placeholder="${esc(t('inviteEmailPh'))}">
+    <div class="flag bad" id="inverr"></div>
+    <div class="stack" style="margin-top:8px"><button id="invsend">${esc(t('inviteSend'))}</button><button class="sec" id="invcopy">${esc(t('inviteCopy'))}</button></div>
+    <p class="fine" id="invnote">${esc(t('inviteNote'))}</p>
+    <p class="fine" id="invserver">${esc(t('inviteServer'))}</p></div>`;
+}
+function bindInvite(){
+  const box = $('invite'); if(!box) return;
+  let channel = 'email';
+  const paint = () => {
+    box.querySelectorAll('[data-ch]').forEach(b=>b.classList.toggle('on', b.dataset.ch===channel));
+    const input = $('invto');
+    input.inputMode = channel==='sms' ? 'tel' : 'email';
+    input.autocomplete = channel==='sms' ? 'tel' : 'email';
+    input.placeholder = t(channel==='sms' ? 'inviteSmsPh' : 'inviteEmailPh');
+  };
+  box.querySelectorAll('[data-ch]').forEach(b=>b.onclick=()=>{ channel=b.dataset.ch; $('inverr').textContent=''; paint(); });
+  const draft = () => {
+    const raw = $('invto').value;
+    const to = channel==='sms' ? validPhone(raw) : (validEmail(raw) ? raw.trim() : '');
+    if(!to){ $('inverr').textContent = t(channel==='sms' ? 'inviteBadPhone' : 'inviteBadEmail'); return null; }
+    $('inverr').textContent = '';
+    const code = normCode(P.code), body = inviteBody(channel, ME(), code), href = inviteHref(channel, to, body);
+    return {channel, to, code:showCode(code), link:joinLinkFor(code), senderName:ME(), body, href};
+  };
+  $('invsend').onclick = async () => {
+    const d = draft(); if(!d) return;
+    const r = await sendPairingInvite({channel:d.channel, to:d.to, code:d.code, link:d.link, senderName:d.senderName});
+    window.__lastInviteHref = d.href;
+    if(r && r.ok){ toast(t('inviteSent')); return; }
+    toast(t('inviteHandoff'));
+    const a = document.createElement('a'); a.href = d.href; a.target = '_blank'; a.rel = 'noopener'; a.id = 'invhandoff';
+    document.body.appendChild(a); a.click(); a.remove();
+  };
+  $('invcopy').onclick = async () => {
+    const d = draft(); if(!d) return;
+    const text = d.channel==='email' ? inviteSubject()+'\n\n'+d.body : d.body;
+    try{ await navigator.clipboard.writeText(text); toast(t('copied')); }catch{ prompt(t('copyPrompt'), text); }
+  };
+}
 function qrCanvas(text, px){
   const q = qrcode(0, 'M'); q.addData(text); q.make();
   const n = q.getModuleCount(), quiet = 4, scale = Math.max(2, Math.floor(px/(n+quiet*2))), c = document.createElement('canvas');
@@ -240,7 +365,8 @@ function codeView(){
       <div id="qrbox"></div>
       <p class="fine" style="overflow-wrap:anywhere"><a href="${esc(link)}" id="plink">${esc(link)}</a></p>
       <div class="stack"><button id="pshare">${esc(t('codeShareBtn'))}</button><button class="sec" id="pcopy">${esc(t('codeCopyBtn'))}</button></div></div>
-    <div class="card"><p class="sub" style="margin:0">${th('codeHow',{other:ot,me:ME()})}</p></div>
+    <div class="card">${inviteBox()}</div>
+    <div class="card"><p class="sub" style="margin:0">${th('codeHowNow',{other:ot,me:ME()})}</p></div>
     <p class="fine">${esc(t('codeSecret'))}</p>
     ${joined?`<div class="msg ok" id="pjoined">${th('paired',{me:ME(),other:ot})}</div>`:''}
     <div class="stack"><button class="sec" id="pdone">${esc(t('codeContinue'))}</button></div></div>`;
@@ -250,6 +376,7 @@ function codeView(){
   $('pshare').onclick = async () => { if(navigator.share){ try{ await navigator.share({title:'QYZ4U ♥', text, url:link}); return; }catch(e){ if(e && e.name==='AbortError') return; } } $('pcopy').click(); };
   $('pcopy').onclick = async () => { try{ await navigator.clipboard.writeText(link); toast(t('copied')); }catch{ prompt(t('copyPrompt'), link); } };
   $('pdone').onclick = () => go('#/');
+  bindInvite();
 }
 
 /* ---------------- menu: four separate sections ---------------- */
@@ -261,7 +388,7 @@ function menu(){
   const tiles = [['main','💞',t('secMain'),t('menuMainDesc'),pend('main')], ['btc','🎭','Behind the Curtain',t('menuBtcDesc'),pend('btc')],
                  ['puz','🧩',t('secPuz'),t('menuPuzDesc'),pz], ['fun','😂',t('secFun'),t('menuFunDesc'),pend('fun')]];
   $app.innerHTML = `${head()}
-  <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div><div class="big" id="menucode">${esc(showCode(P.code))}</div><div class="row"><button id="codecopy">${esc(t('copyCode'))}</button><a class="btn sec" href="#/code" id="showcode">${esc(t('codeQrBtn'))}</a></div>`}</div>
+  <div class="card" id="pairbox">${joined ? th('paired',{me:ME(),other:ot}) : `${th('waiting',{other:ot})}<div class="flag">${th('waitHelpNow',{other:ot})}</div><div class="big" id="menucode">${esc(showCode(P.code))}</div><div class="row"><button id="codecopy">${esc(t('copyCode'))}</button><a class="btn sec" href="#/code" id="showcode">${esc(t('codeQrBtn'))}</a></div>${inviteBox()}`}</div>
   <h2 id="screen-menu">${esc(t('menuTitle'))}</h2>
   ${tiles.map(([k,ic,nm,ds,n])=>`<button class="tile" data-sec="${k}" id="tile-${k}"><span class="ti">${ic}</span><span class="tx"><b>${esc(nm)}</b><small>${esc(ds)}</small></span>${n?`<span class="badge">${esc(t('pendingBadge',{n}))}</span>`:''}</button>`).join('')}
   <p class="sub center" style="margin-top:16px;font-size:13px"><a href="#/code" id="code-link">🔑 ${esc(t('codeLink'))}</a> · <a href="#/safety" id="safety-link">🚩 ${esc(t('safetyLink'))}</a> · <a href="#" id="sw">${esc(t('switchNames'))}</a></p>`;
@@ -272,6 +399,7 @@ function menu(){
     const code = showCode(P.code);
     try{ await navigator.clipboard.writeText(code); toast(t('copied')); }catch{ prompt(t('copyPrompt'), code); }
   };
+  bindInvite();
 }
 
 function sectionHome(sec){
@@ -282,7 +410,7 @@ function sectionHome(sec){
   const left = bank.length - [...usedKeys(sec)].filter(k=>k[0]===SECS[sec].pre).length;
   const intro = sec==='btc' ? `<div class="card"><div class="flag" style="margin:0">${th('btcIntro',{other:ot,n:NQ})}</div></div>` : sec==='fun' ? `<div class="card"><div class="flag" style="margin:0">${th('funIntro',{other:ot})}</div></div>` : '';
   $app.innerHTML = `${head(sec)}
-  ${joined ? '' : `<div class="card" id="pairbox">${th('waiting',{other:ot})}<div class="flag">${th('waitHelp',{other:ot,me:ME()})}</div></div>`}
+  ${joined ? '' : `<div class="card" id="pairbox">${th('waiting',{other:ot})}<div class="flag">${th('waitHelpNow',{other:ot})}</div></div>`}
   ${intro}
   ${forMe.map(q=>{ const p=playOf(q.id); return `<div class="card todo"><div class="t">${th('madeYouQuiz',{by:nameOf(q.bySlot)})}</div><div class="s sub" style="margin:2px 0 10px">“${esc(q.title)}” · ${t('nQuestions',{n:q.qs.length})}${p&&p.picks.length?t('answeredSuffix',{k:p.picks.length}):''}</div><button data-play="${q.id}">${esc(p&&p.picks.length?t('carryOn'):t('playNow'))} →</button><div style="margin-top:8px">${reportBtn('quiz',q.id)}</div></div>`; }).join('')}
   ${scoreboard(sec)}
@@ -1157,7 +1285,7 @@ function publicBar(){
 function startView(){
   VIEW = {};
   const paired = isPaired(), ok = adultOk();
-  const steps = [['step1t','step1d'],['step2t','step2d'],['step3t','step3d']];
+  const steps = [['step1t','step1dNow'],['step2t','step2d'],['step3t','step3d']];
   const features = [['main','💞',t('secMain'),t('menuMainDesc')],['btc','🎭','Behind the Curtain',t('menuBtcDesc')],['puz','🧩',t('secPuz'),t('menuPuzDesc')],['fun','😂',t('secFun'),t('menuFunDesc')]];
   $app.innerHTML = `<div id="screen-start">
     <div class="center logo-hero">${LOGO()}</div>
@@ -1174,7 +1302,7 @@ function startView(){
     <p class="fine center">${esc(t('startFreeNote'))}</p>
     <h2>${esc(t('startHow'))}</h2>
     <div class="card">${steps.map((s,i)=>`<div class="step"><span class="num">${i+1}</span><span><b>${esc(t(s[0]))}</b><span class="ds">${esc(t(s[1]))}</span></span></div>`).join('')}</div>
-    <p class="fine">${esc(t('pairWarn'))}</p>
+    <p class="fine">${esc(t('pairWarnNow'))}</p>
     <h2>${esc(t('startInside'))}</h2>
     <div class="card">${features.map(([k,ic,nm,ds])=>`<div class="feature" data-feature="${k}"><span class="ti" aria-hidden="true">${ic}</span><span><b>${esc(nm)}</b><span class="ds">${esc(ds)}</span></span></div>`).join('')}</div>
     <div class="card">
@@ -1320,21 +1448,30 @@ async function route(soft){
   if(h==='/plans') return plansPage();
   if(h==='/age') return ageView();
   if(h==='/unlock' || h.startsWith('/unlock/')) return unlockView(decodeURIComponent(h.slice(8)));
-  if(h.startsWith('/join/')){          // opened the partner's link: pre-fill the code (never stored anywhere else)
-    const c = normCode(decodeURIComponent(h.slice(6)));
-    if(codeOk(c)){ PD = Object.assign({}, PD||{}, {code:c}); try{ sessionStorage.setItem('qyz4u.join', c); }catch{} }
-    if(isPaired() && P.code===c){ location.replace('#/'); return; }
-    if(!adultOk()){ if(isPaired()) return ageView('#/pair'); location.replace('#/'); return; }
-    location.replace('#/pair'); return;
+  const rawJoin = readJoin();
+  if(rawJoin && codeOk(normCode(rawJoin))){
+    const c = normCode(rawJoin);
+    if(isPaired() && normCode(P.code)===c){ location.replace(location.pathname+'#/'); return; }
+    try{ sessionStorage.setItem('qyz4u.join', c); }catch{}
+    PD = Object.assign({}, PD||{}, {code:c, join:true});
+    if(!adultOk()) return ageView('#/join-name');
+    const me = savedName();
+    if(me){
+      const slot = (P && normCode(P.code)===c && (P.slot==='a'||P.slot==='b')) ? P.slot : 'b';
+      await completePair({me, other:(P && normCode(P.code)===c && P.other)||'', code:c, slot});
+      location.replace(location.pathname+'#/'); return;
+    }
+    if(h!=='/join-name'){ location.replace(location.pathname+'#/join-name'); return; }
   }
-  if(!(PD && PD.code)){ try{ const j = sessionStorage.getItem('qyz4u.join'); if(j) PD = Object.assign({}, PD||{}, {code:j}); }catch{} }
+  if(!(PD && PD.code)){ try{ const j = sessionStorage.getItem('qyz4u.join'); if(j) PD = Object.assign({}, PD||{}, {code:j, join:true}); }catch{} }
+  if(h==='/join-name') return joinNameView();
   const paired = isPaired();
   if(!paired){
     if(h==='/pair'){ if(!adultOk()){ location.hash = '#/'; return; } return pairView(); }
     if(legacyPair() && adultOk()) return pairView();      // paired before pairing codes: re-pair once (names are pre-filled)
     return startView();
   }
-  if(h==='/pair' && PD && PD.code && PD.code!==P.code && adultOk()) return pairView();   // joining a different pairing from a link
+  if(h==='/pair' && PD && PD.code && normCode(PD.code)!==normCode(P.code) && adultOk()) return pairView();   // joining a different code from a link
   if(!adultOk()) return ageView('#'+h);          // 18+ gate before any game screen, upload or quiz start (also for couples paired before the gate existed)
   if(!K){ $app.innerHTML = `<p class="sub">${esc(t('pairing'))}</p>`; await enterPair(); }
   if(h==='/start') return startView();

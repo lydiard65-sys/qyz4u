@@ -26,6 +26,17 @@ npx cap open ios        # opens ios/App/App.xcodeproj in Xcode
 ```
 In Xcode: choose the Apple developer team under Signing & Capabilities, confirm the bundle ID, then build to a device or archive for TestFlight / App Store.
 
+## Tap-to-join links, then Universal Links / App Links
+
+The invite link is `https://lydiard65-sys.github.io/qyz4u/#join=ABCD-2345` (the code is also accepted as `?join=ABCD-2345` and `#/join/ABCD2345`). The hash is not sent to the static host. The page reads it and joins: if this phone already has a display name it goes straight in; if not, it asks only for that name. The code is not typed.
+
+When the Capacitor apps are in the stores, the same HTTPS URL should open the app instead of the browser:
+
+- iOS: host `/.well-known/apple-app-site-association` (applinks for the bundle ID) and add Associated Domains `applinks:` for the real domain on the App ID. Not deployed yet.
+- Android: host `/.well-known/assetlinks.json` with the Play signing certificate, and an `intent-filter` for `https` `VIEW` on that host in `AndroidManifest.xml`. Not deployed yet.
+
+Until those files are hosted, the link opens the website, which performs the join.
+
 ## Still to decide before a store release
 - App ID / bundle ID: `capacitor.config.json` uses the placeholder `com.qyz4u.app`. It cannot be changed after the first store upload.
 - App icon and splash: the native projects still have the Capacitor default icon and splash. App Store needs a 1024x1024 icon.
