@@ -313,6 +313,7 @@ function inviteBox(){
     <p class="fine" id="invnote">${esc(t('inviteNote'))}</p>
     <p class="fine" id="invserver">${esc(t('inviteServer'))}</p></div>`;
 }
+let inviteFallbackKeep = null;   // survives sync re-renders of the code/menu screen
 function bindInvite(){
   const box = $('invite'); if(!box) return;
   let channel = 'email';
@@ -332,20 +333,54 @@ function bindInvite(){
     const code = normCode(P.code), body = inviteBody(channel, ME(), code), href = inviteHref(channel, to, body);
     return {channel, to, code:showCode(code), link:joinLinkFor(code), senderName:ME(), body, href};
   };
-  $('invsend').onclick = async () => {
-    const d = draft(); if(!d) return;
-    const r = await sendPairingInvite({channel:d.channel, to:d.to, code:d.code, link:d.link, senderName:d.senderName});
-    window.__lastInviteHref = d.href;
-    if(r && r.ok){ toast(t('inviteSent')); return; }
+  let handoffSeq = 0;
+  const deviceHandoff = d => {
+    // Open the mail/messages app synchronously inside the tap, same tab, so iOS does not block it.
+    const seq = ++handoffSeq;
+    let left = false;
+    const mark = () => { left = true; };
+    const onVis = () => { if(document.visibilityState!=='visible') left = true; };
+    window.addEventListener('blur', mark); window.addEventListener('pagehide', mark);
+    document.addEventListener('visibilitychange', onVis);
     toast(t('inviteHandoff'));
-    const a = document.createElement('a'); a.href = d.href; a.target = '_blank'; a.rel = 'noopener'; a.id = 'invhandoff';
-    document.body.appendChild(a); a.click(); a.remove();
+    location.href = d.href;
+    setTimeout(() => {
+      window.removeEventListener('blur', mark); window.removeEventListener('pagehide', mark);
+      document.removeEventListener('visibilitychange', onVis);
+      if(seq!==handoffSeq || left || document.visibilityState!=='visible' || !$('invite')) return;
+      inviteFallbackKeep = d; showInviteFallback(d);
+    }, 1500);
   };
-  $('invcopy').onclick = async () => {
+  const showInviteFallback = d => {
+    let f = $('invfallback');
+    if(!f){ f = document.createElement('div'); f.id = 'invfallback'; f.className = 'flag'; $('invnote').before(f); }
+    f.innerHTML = `${esc(t('inviteFallback'))} <button type="button" class="sec" id="invfallcopy" style="margin-top:6px">${esc(t('inviteCopy'))}</button>`;
+    // Copy the invite captured at send time, so a re-render that clears the input does not lose it.
+    $('invfallcopy').onclick = () => copyText(d.channel==='email' ? inviteSubject()+'\n\n'+d.body : d.body);
+  };
+  const serverThenDevice = async d => {
+    let r = null;
+    try{ r = await sendPairingInvite({channel:d.channel, to:d.to, code:d.code, link:d.link, senderName:d.senderName}); }catch{}
+    if(r && r.ok){ toast(t('inviteSent')); return; }
+    deviceHandoff(d);
+  };
+  $('invsend').onclick = () => {
     const d = draft(); if(!d) return;
-    const text = d.channel==='email' ? inviteSubject()+'\n\n'+d.body : d.body;
+    window.__lastInviteHref = d.href;
+    inviteFallbackKeep = null;
+    const f = $('invfallback'); if(f) f.remove();
+    if(INVITE_ENDPOINT){ serverThenDevice(d); return; }
+    sendPairingInvite({channel:d.channel, to:d.to, code:d.code, link:d.link, senderName:d.senderName});
+    deviceHandoff(d);
+  };
+  const copyText = async text => {
     try{ await navigator.clipboard.writeText(text); toast(t('copied')); }catch{ prompt(t('copyPrompt'), text); }
   };
+  $('invcopy').onclick = () => {
+    const d = draft(); if(!d) return;
+    copyText(d.channel==='email' ? inviteSubject()+'\n\n'+d.body : d.body);
+  };
+  if(inviteFallbackKeep && inviteFallbackKeep.code.replace('-','')===normCode(P.code)) showInviteFallback(inviteFallbackKeep);
 }
 function qrCanvas(text, px){
   const q = qrcode(0, 'M'); q.addData(text); q.make();
