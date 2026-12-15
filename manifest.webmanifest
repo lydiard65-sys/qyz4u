@@ -1,6 +1,7 @@
 {
   "name": "QYZ4U",
   "short_name": "QYZ4U",
+  "description": "A private quiz for two adults. No account — just your two names.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

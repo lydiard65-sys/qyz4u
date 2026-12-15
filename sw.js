@@ -1,5 +1,5 @@
-const CACHE = "qyz4u-app-v1";
-const ASSETS = ["./", "./index.html", "./app.js", "./bank.js", "./bank2.js", "./i18n.js", "./nostr.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
+const CACHE = "qyz4u-app-v8";
+const ASSETS = ["./", "./index.html", "./app.js", "./bank.js", "./bank2.js", "./i18n.js", "./nostr.js", "./unlock.js", "./qrcode.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./apple-touch-icon.png"];
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

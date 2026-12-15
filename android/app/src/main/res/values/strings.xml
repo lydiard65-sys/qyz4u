@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">QYZ4U</string>
+    <string name="title_activity_main">QYZ4U</string>
+    <string name="package_name">com.qyz4u.app</string>
+    <string name="custom_url_scheme">com.qyz4u.app</string>
+</resources>
